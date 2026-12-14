@@ -70,6 +70,7 @@ pub(super) struct KeaRoot {
     settings: Settings,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    preview: Option<TabPreview>,
     pub(super) notice: Option<String>,
     pub(super) update_notice: Option<String>,
     pub(super) close_allowed: bool,
@@ -94,8 +95,17 @@ pub(super) struct KeaRoot {
     _tmux_host_events: Subscription,
 }
 
+struct TabPreview {
+    from: usize,
+    to: usize,
+    width: f32,
+    offsets: Vec<f32>,
+    updated: std::time::Instant,
+}
+
 #[derive(Clone)]
 struct DraggedTab {
+    order: Vec<TabId>,
     id: TabId,
     label: String,
 }
@@ -185,6 +195,7 @@ impl KeaRoot {
             settings,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            preview: None,
             notice: None,
             update_notice: None,
             close_allowed: false,
@@ -932,6 +943,35 @@ impl Render for KeaRoot {
             self.held_keys = None;
         }
         let active = self.tabs.active_id();
+        let order: Vec<_> = self.tabs.iter().map(|(id, _)| id).collect();
+        if !cx.has_active_drag()
+            || !window.is_window_active()
+            || self
+                .preview
+                .as_ref()
+                .is_some_and(|p| p.offsets.len() != order.len())
+        {
+            self.preview = None;
+        }
+        if let Some(preview) = &mut self.preview {
+            let now = std::time::Instant::now();
+            let step =
+                (now.duration_since(preview.updated).as_secs_f32() / 0.11).min(1.) * preview.width;
+            preview.updated = now;
+            for (i, offset) in preview.offsets.iter_mut().enumerate() {
+                let target = if preview.from < i && i <= preview.to {
+                    -preview.width
+                } else if preview.to <= i && i < preview.from {
+                    preview.width
+                } else {
+                    0.
+                };
+                *offset += (target - *offset).clamp(-step, step);
+                if (*offset - target).abs() > 0.1 {
+                    window.request_animation_frame();
+                }
+            }
+        }
         let mut strip = div()
             .id("terminal-tabs")
             .flex()
@@ -940,9 +980,68 @@ impl Render for KeaRoot {
             .min_w_0()
             .flex_1()
             .overflow_x_scroll()
-            .track_scroll(&self.scroll);
+            .track_scroll(&self.scroll)
+            .on_drag_move(
+                cx.listener(|this, event: &gpui::DragMoveEvent<DraggedTab>, _, cx| {
+                    let drag = event.drag(cx);
+                    let pointer = event.event.position;
+                    if !event.bounds.contains(&pointer)
+                        || !this
+                            .tabs
+                            .iter()
+                            .map(|(id, _)| id)
+                            .eq(drag.order.iter().copied())
+                    {
+                        if this.preview.take().is_some() {
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    let Some(from) = drag.order.iter().position(|id| *id == drag.id) else {
+                        return;
+                    };
+                    let Some(widths) = (0..drag.order.len())
+                        .map(|i| {
+                            this.scroll
+                                .bounds_for_item(i)
+                                .map(|b| f32::from(b.size.width))
+                        })
+                        .collect::<Option<Vec<_>>>()
+                    else {
+                        return;
+                    };
+                    let x = f32::from(pointer.x - event.bounds.origin.x - this.scroll.offset().x);
+                    let Some(to) = kea_app::tabs::drag_slot(&widths, from, x) else {
+                        return;
+                    };
+                    let preview = this.preview.get_or_insert_with(|| TabPreview {
+                        from,
+                        to,
+                        width: widths[from],
+                        offsets: vec![0.; widths.len()],
+                        updated: std::time::Instant::now(),
+                    });
+                    preview.to = to;
+                    cx.notify();
+                }),
+            )
+            .on_drop(cx.listener(|this, drag: &DraggedTab, _, cx| {
+                if let Some(preview) = this.preview.take() {
+                    if this
+                        .tabs
+                        .iter()
+                        .map(|(id, _)| id)
+                        .eq(drag.order.iter().copied())
+                        && drag.order.get(preview.from) == Some(&drag.id)
+                    {
+                        this.tabs.reorder(drag.id, drag.order[preview.to]);
+                        this.reveal_active();
+                    }
+                    cx.notify();
+                }
+            }));
         let mut labels = Vec::new();
-        for (id, tab) in self.tabs.iter() {
+        for (index, (id, tab)) in self.tabs.iter().enumerate() {
             let view = tab.view.read(cx);
             // Context ids are explicit receiver reports, not guessed host names.
             let context = view.input_context.id();
@@ -964,49 +1063,52 @@ impl Render for KeaRoot {
             };
             labels.push((id, label.clone()));
             let drag = DraggedTab {
+                order: order.clone(),
                 id,
                 label: label.clone(),
             };
             strip = strip.child(
-                div()
-                    .id(("terminal-tab", id.0))
-                    .flex()
-                    .items_center()
-                    .flex_shrink_0()
-                    .h_full()
-                    .px_1()
-                    .border_b_2()
-                    .border_color(if active == Some(id) {
-                        cx.theme().primary
-                    } else {
-                        cx.theme().border
-                    })
-                    .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
-                    .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
-                        this.tabs.reorder(dragged.id, id);
-                        this.reveal_active();
-                        cx.notify();
-                    }))
-                    .child(
-                        Button::new(("activate-terminal", id.0))
-                            .label(label)
-                            .ghost()
-                            .small()
-                            .selected(active == Some(id))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.activate(id, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new(("close-terminal", id.0))
-                            .icon(IconName::Close)
-                            .tooltip("Close terminal")
-                            .ghost()
-                            .small()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.close_tab(id, window, cx)
-                            })),
-                    ),
+                div().flex_shrink_0().h_full().child(
+                    div()
+                        .id(("terminal-tab", id.0))
+                        .relative()
+                        .when_some(self.preview.as_ref(), |tab, p| {
+                            tab.left(px(p.offsets[index]))
+                                .when(index == p.from, |tab| tab.opacity(0.))
+                        })
+                        .flex()
+                        .items_center()
+                        .flex_shrink_0()
+                        .h_full()
+                        .px_1()
+                        .border_b_2()
+                        .border_color(if active == Some(id) {
+                            cx.theme().primary
+                        } else {
+                            cx.theme().border
+                        })
+                        .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                        .child(
+                            Button::new(("activate-terminal", id.0))
+                                .label(label)
+                                .ghost()
+                                .small()
+                                .selected(active == Some(id))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.activate(id, window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new(("close-terminal", id.0))
+                                .icon(IconName::Close)
+                                .tooltip("Close terminal")
+                                .ghost()
+                                .small()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.close_tab(id, window, cx)
+                                })),
+                        ),
+                ),
             );
         }
         if let Some(tab) = self.tabs.active() {
