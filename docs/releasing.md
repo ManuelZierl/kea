@@ -142,3 +142,39 @@ python3 -m http.server 4000 --directory docs/_site
 
 The generated site uses the `/kea` project prefix. For a root-path local preview,
 append `--baseurl ""` to the Jekyll command. Generated output stays ignored.
+
+## Verify published downloads and record upgrade evidence
+
+Download every asset, including SHA256SUMS, into an empty directory. With
+Python 3.11 or newer, run the following from the checkout using the exact tag.
+
+```sh
+python3 scripts/verify-release-assets.py /path/to/downloads v0.0.1-alpha.3
+```
+
+This checks the expected manifest entries, hashes, executable names and bundled
+notices without extracting or launching the downloads. Checksums from the same
+source cannot establish publisher identity. The Windows setup executable still
+requires a real installation test.
+
+### Baseline on 2026-12-14
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Published alpha.3 downloads | PASS | All three archives from GitHub Releases matched SHA256SUMS and passed inventory checks |
+| Production upgrade to alpha.4 | BLOCKED | No published alpha.4 assets and no alpha.3 setup installer |
+| Windows current-user installer | NOT RUN | Requires a disposable Windows desktop |
+| Linux in-place replacement | NOT RUN | Requires an eligible installation and newer candidate |
+
+For each upgrade record the OS, architecture, old and new asset names and
+digests, install path, pre-update version and running version after restart.
+Save synthetic settings and history first. Check cancellation, offline and
+corrupt downloads, permission failures and restart failure before testing a
+successful upgrade. Confirm the old executable remains usable on failure.
+Verify settings and history after restart and check for duplicate processes.
+
+For manual recovery, save unsent text separately before quitting. Keep the
+last verified working package. After closing Kea, reinstall the previous
+current-user Windows package or restore the Linux executable from its verified
+archive in a user-owned location. Leave user data in place and verify the
+running version before resuming work.
