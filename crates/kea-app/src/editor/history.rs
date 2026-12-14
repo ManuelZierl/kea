@@ -444,7 +444,7 @@ pub fn load_history_file(path: &Path) -> std::io::Result<Vec<String>> {
 /// Submissions can contain secrets, so the history file is owner-only. Write a
 /// complete sibling first so an interrupted write cannot truncate the last good
 /// history file.
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(super) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
