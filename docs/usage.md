@@ -91,7 +91,10 @@ retype. Undo edits text, not process side effects, and never sends anything.
 Submit only reaches a **live** terminal. While you view history, keep a frozen
 selection view, or after the terminal process ends, the terminal header shows an
 orange **Not live** badge and the composer shows a banner with **Return live**
-(F9 by default). Submit then sends nothing and keeps your draft. Observational shell hooks provide optional block
+(F9 by default). F9 only changes the view. Submit from History or Frozen returns
+to a running terminal without sending. Inspect the live receiver, then press
+Enter or Submit again to confirm. Any other key cancels. An ended session keeps
+your draft and cannot receive input. Observational shell hooks provide optional block
 boundaries without wrapping authored commands. See the full
 [active-input contract](active-input.md), including its compatibility limits.
 

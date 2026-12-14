@@ -95,6 +95,9 @@ fn failed_send_preserves_all_sections(cx: &mut TestAppContext) {
             this.split_composer(window, cx);
             let sections = this.composer_workflow.sections.clone();
             this.run_shell(window, cx); // demo/history rejects live input
+            assert!(this.pending_run.is_none());
+            this.submit_button(window, cx);
+            assert!(this.pending_run.is_none());
             assert_eq!(this.composer_workflow.sections, sections);
             assert_eq!(this.editor, sections[1]);
             assert_eq!(this.editor.read(cx).value().as_ref(), "second");
