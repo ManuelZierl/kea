@@ -46,6 +46,11 @@ impl EditPlan {
         if !valid_source(text, cursor) {
             return None;
         }
+        if let Some((line, range)) = marker_line(text, cursor) {
+            if line.trim() == "---" {
+                return Self::split_marker(text, cursor, range);
+            }
+        }
         Some(Self {
             source: text.into(),
             cursor,

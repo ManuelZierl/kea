@@ -39,7 +39,7 @@ metadata, not an atomic guarantee that the foreground process cannot change.
 
 ## Draft tabs
 
-**Split at cursor** (`Ctrl+Alt+Enter`), **Split here** on a standalone `---`, and
+**Split at cursor** (`Ctrl+Shift+S`), **Split here** on a standalone `---`, and
 **+** create a new draft tab after the active one and focus it. A split or add
 applied from the **Actions** menu preview keeps the first part active, so a split
 plan can be sent in order. With two or more
@@ -126,7 +126,7 @@ text, intercepts Enter/Tab, removes a marker or sends bytes. Ignoring it submits
 the original input under the normal submission policy. Pasted YAML separators,
 Markdown prompts, here-documents and literal templates are not special syntax.
 
-Click **Split here** on a `---` suggestion to split immediately, remove that
+Click **Split here** or use the displayed Split shortcut on a standalone `---` line to split immediately, remove that
 marker and focus the following draft. No menu or preview is required. This is an
 explicit, undoable edit, never a submission; ignoring the suggestion still leaves
 the marker literal.
@@ -161,7 +161,7 @@ until the associated action is explicitly accepted.
 
 ```text
 composer_actions = ctrl-.
-split_composer = ctrl-alt-enter
+split_composer = ctrl-shift-s
 previous_composer = alt-pageup
 next_composer = alt-pagedown
 merge_composer = none
