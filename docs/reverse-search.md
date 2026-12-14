@@ -17,7 +17,8 @@ The original draft seeds a separate search field. Editing that query never edits
 the draft. With an empty draft the popup shows ranked recent input and available
 saved memories.
 
-The compact list emphasizes command text and named memories. Long summaries stay
+The + in the result count (for example, 1 / 80+) indicates the display limit.
+Refine the query to narrow the matches. Long summaries stay
 on one line; Actions shows the exact preview, directory, scope and submission
 details. Controls reveal shortcut hints on hover. A short footer states that
 Enter inserts without running and identifies whether new history is session-only

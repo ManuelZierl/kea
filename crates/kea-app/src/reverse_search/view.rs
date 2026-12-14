@@ -160,8 +160,7 @@ impl ReverseSearchView {
             Ok(worker) => (Some(worker), None),
             Err(error) => (None, Some(error)),
         };
-        let query =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search history and memories…"));
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search…"));
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Memory name"));
         let preview = cx.new(|cx| {
             InputState::new(window, cx)
@@ -853,31 +852,15 @@ impl Render for ReverseSearchView {
                         .gap_1()
                         .child(self.control("memory-previous", "↑", Command::Previous, cx))
                         .child(self.control("memory-next", "↓", Command::Next, cx))
-                        .child(div().text_xs().text_color(muted).child(format!(
-                            "{} / {}{}",
-                            if self.hits.is_empty() {
-                                0
-                            } else {
-                                self.selected + 1
-                            },
-                            self.hits.len(),
-                            if self.hits.len() == MAX_RESULTS {
-                                "+"
-                            } else {
-                                ""
-                            },
-                        )))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(result_count(self.selected, self.hits.len())),
+                        )
                         .child(div().flex_1())
                         .child(self.control("memory-actions", "Actions…", Command::Actions, cx)),
                 );
-                if self.hits.len() == MAX_RESULTS {
-                    content = content.child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child("Top matches shown. Refine your search for more."),
-                    );
-                }
             }
             Mode::Actions => {
                 if let Some(hit) = self.ready_hit() {
@@ -1076,9 +1059,9 @@ impl Render for ReverseSearchView {
                         div()
                             .id("memory-storage-status")
                             .child(if self.persistent_history {
-                                "History: saved locally"
+                                "Saved locally"
                             } else {
-                                "History: session only"
+                                "Session only"
                             })
                             .tooltip(move |window, cx| {
                                 Tooltip::new(storage_hint).build(window, cx)
@@ -1111,3 +1094,16 @@ fn age_label(timestamp: u64) -> String {
 #[cfg(test)]
 #[path = "../../tests/unit/reverse_search/view.rs"]
 mod tests;
+
+fn result_count(selected: usize, total: usize) -> String {
+    let position = if total == 0 { 0 } else { selected + 1 };
+    let suffix = if total == MAX_RESULTS { "+" } else { "" };
+    format!("{position} / {total}{suffix}")
+}
+
+#[test]
+fn compact_count_marks_the_result_limit() {
+    assert_eq!(result_count(0, 0), "0 / 0");
+    assert_eq!(result_count(2, 4), "3 / 4");
+    assert_eq!(result_count(0, MAX_RESULTS), format!("1 / {MAX_RESULTS}+"));
+}
