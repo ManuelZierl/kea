@@ -443,3 +443,28 @@ versions.
    the title bar's manual check must still work.
 8. Repeat from the portable ZIP. A successful update may migrate execution to the
    per-user install; the original portable directory must not be deleted or modified.
+
+## Regular release compatibility matrix
+
+No v0.1.0 desktop candidate has been certified. Use the environment record
+above and the [alpha.4 acceptance evidence](alpha4-acceptance.md) for each run.
+Link each result to the exact commit, artifact digest and completed checklist.
+Record a separate row for each keyboard layout, display scale and shell profile
+when the outcome differs.
+
+| Desktop | Shell or workload | Physical desktop result | Outstanding evidence |
+| --- | --- | --- | --- |
+| Windows x86_64 | Windows PowerShell, PSReadLine | NOT RUN | Profile loading, multiline handling, confirmation, IME and clipboard |
+| Windows x86_64 | PowerShell 7 | NOT RUN | Same checks with installed PSReadLine version recorded |
+| Linux x86_64, X11 | Bash | NOT RUN | Physical keyboard, focus, selection, clipboard and fractional scaling |
+| Linux x86_64, Wayland | Bash | NOT RUN | Native compositor, IME, AltGr, repeat and window resize |
+| Windows and Linux | SSH, tmux and OpenCode | NOT RUN | Disposable reconnect, stale targets, OSC 52 and tab isolation |
+| Windows and Linux | Vim or Neovim and one REPL | NOT RUN | Native keys, guarded input, interruption and replay |
+| macOS arm64 | Experimental | NOT RUN | Real Mac required before expanding support |
+
+Use PASS only for an observed result on the recorded candidate. FAIL means a
+check ran and missed its expected outcome. BLOCKED requires a named missing
+prerequisite. NOT RUN means no attempt on that combination. Keep hosted
+graphical checks separate. For intermittent Return live or Settings failures,
+record the first failure, replay the gesture manually and retain the original
+fixture logs before attributing the result to the product or test driver.
