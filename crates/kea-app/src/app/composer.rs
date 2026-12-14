@@ -38,8 +38,8 @@ impl NotLive {
 
     pub(super) fn banner(self) -> &'static str {
         match self {
-            Self::History => "Not live: you are viewing recorded history. Submit and terminal input are paused until you return live.",
-            Self::Frozen => "Not live: the terminal view is frozen for selection. Submit and terminal input are paused until you return live.",
+            Self::History => "Not live: you are viewing recorded history. Submit returns live for confirmation.",
+            Self::Frozen => "Not live: the terminal view is frozen for selection. Submit returns live for confirmation.",
             Self::Ended => "The terminal process has ended. Submit has nowhere to send; open a new terminal tab.",
         }
     }
@@ -82,12 +82,34 @@ impl KeaView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if text.is_empty() {
+            return;
+        }
+        self.pump_session(cx);
+        let returned = consume
+            && self.visible
+            && self.session.is_running()
+            && self.not_live().is_some_and(NotLive::can_return_live);
+        if returned {
+            self.invoke(
+                &Invoke {
+                    action: Action::GoLive,
+                },
+                window,
+                cx,
+            );
+            self.pump_session(cx);
+        }
         if !self.visible || !self.session.input_allowed() {
             self.pending_run = None;
-            let message = self.not_live().map_or(
-                "This terminal is not visible. Nothing was sent.",
-                NotLive::submit_refusal,
-            );
+            let message = if !self.session.is_running() {
+                NotLive::Ended.submit_refusal()
+            } else {
+                self.not_live().map_or(
+                    "This terminal is not visible. Nothing was sent.",
+                    NotLive::submit_refusal,
+                )
+            };
             self.result(Err(anyhow::anyhow!(message)), cx);
             return;
         }
@@ -97,10 +119,7 @@ impl KeaView {
         // History is committed explicitly after a successful PTY write, never by
         // constructing an empty section after a split or cancelled submission.
         command_editor::cancel_submission_candidate(cx);
-        if text.is_empty() {
-            return;
-        }
-        self.pump_session(cx);
+
         if let Err(error) = input::paste(&text, self.session.bracketed_paste()) {
             self.result(Err(error), cx);
             return;
@@ -108,7 +127,7 @@ impl KeaView {
         self.interrupt.cancel();
         self.composer_workflow.menu = None;
         self.dismiss_completion();
-        if self.input_context.ready() {
+        if !returned && self.input_context.ready() {
             self.submit_text(text, consume, window, cx);
         } else {
             self.pending_run = Some(PendingRun {
@@ -119,7 +138,11 @@ impl KeaView {
                 context_generation: self.input_context.generation(),
                 released: !self.composer_enter_down,
             });
-            self.notice = Some("Input state is unconfirmed or nonempty. Enter again sends to the current terminal; any other key cancels. Nothing has been sent.".into());
+            self.notice = Some(if returned {
+                "Returned to live. Nothing was sent. Inspect the terminal before confirming.".into()
+            } else {
+                "Input state is unconfirmed or nonempty. Nothing has been sent.".into()
+            });
             cx.notify();
         }
     }
@@ -189,9 +212,12 @@ impl KeaView {
     }
 
     pub(super) fn submit_button(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let confirming = self.pending_run.is_some();
         self.pump_session(cx);
         if let Some(pending) = self.pending_run.take() {
-            let valid = pending.editor == self.editor
+            let valid = self.visible
+                && self.session.input_allowed()
+                && pending.editor == self.editor
                 && pending.context_generation == self.input_context.generation()
                 && command_editor::submission_text(&self.editor, window, cx).as_deref()
                     == Some(&pending.draft);
@@ -199,7 +225,7 @@ impl KeaView {
             if valid {
                 self.submit_text(pending.text, pending.consume, window, cx);
             }
-        } else {
+        } else if !confirming {
             self.run_shell(window, cx);
         }
     }
@@ -228,6 +254,7 @@ impl KeaView {
             self.pending_run = None;
             return;
         }
+        let confirming = self.pending_run.is_some();
         self.pump_session(cx);
         let key = &event.keystroke;
         if matches!(key.key.as_str(), "enter" | "return") {
@@ -248,15 +275,18 @@ impl KeaView {
             && !key.modifiers.platform
             && !key.modifiers.function
             && (!key.modifiers.shift || key.modifiers.control);
-        if self.pending_run.is_some() {
-            // Drain queued lifecycle reports before validating the exact target.
-            self.pump_session(cx);
+        let confirm_key = enter
+            || matches!(
+                self.keymap.action_for(key),
+                Some(Action::RunShell | Action::SendApplication)
+            );
+        if confirming {
             if let Some(pending) = self.pending_run.as_ref() {
                 let valid = pending.editor == self.editor
                     && pending.context_generation == self.input_context.generation()
                     && self.editor.read(cx).value().as_ref() == pending.draft
                     && self.session.input_allowed();
-                if enter && valid {
+                if confirm_key && valid && self.visible {
                     if pending.released {
                         let pending = self.pending_run.take().unwrap();
                         self.submit_text(pending.text, pending.consume, window, cx);
@@ -269,6 +299,10 @@ impl KeaView {
             self.pending_run = None;
             self.notice = None;
             cx.notify();
+            if confirm_key {
+                cx.stop_propagation();
+                return;
+            }
         }
         if self.completion_is_current(window, cx) && plain {
             match key.key.as_str() {

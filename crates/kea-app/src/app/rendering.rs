@@ -464,13 +464,13 @@ impl Render for KeaView {
                     return "Return live".into();
                 }
                 if narrow_chrome {
-                    return "Read-only history · Return live to submit.".into();
+                    return "Read-only history · Submit returns live for confirmation.".into();
                 }
                 let shortcut = self.keymap.label_or(Action::GoLive, "");
                 if shortcut.is_empty() {
-                    "Read-only history; the live process continues. The composer stays editable. Use Return live to submit.".into()
+                    "Read-only history; the live process continues. The composer stays editable. Submit returns live for confirmation.".into()
                 } else {
-                    format!("Read-only history; the live process continues. The composer stays editable. Return live ({shortcut}) to submit.")
+                    format!("Read-only history; the live process continues. The composer stays editable. Submit returns live for confirmation. {shortcut} returns without submitting.")
                 }
             } else if self.input_context.ready() {
                 format!("Input ready · {}", self.input_context.id())
@@ -601,7 +601,7 @@ impl Render for KeaView {
             .when(self.pending_run.is_some(), |panel| panel.child(
                 div().id("submit-confirmation").px_2().py_1().text_sm()
                     .text_color(cx.theme().danger)
-                    .child("No text sent. Input state is unconfirmed or nonempty. Enter again (or Submit) sends; any other key cancels.")
+                    .child("Nothing sent. Enter or Submit sends to the current terminal. Any other key cancels.")
             ))
             .child(self.reverse_search.clone())
             .child(self.render_composer_actions(window, cx))
