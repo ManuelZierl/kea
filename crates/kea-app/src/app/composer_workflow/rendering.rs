@@ -5,6 +5,22 @@ use gpui_component::{
     Disableable as _, Selectable as _, Sizable as _,
 };
 
+#[derive(Clone)]
+struct DraftDrag {
+    order: std::rc::Rc<[Entity<InputState>]>,
+    from: usize,
+    label: String,
+}
+
+impl gpui::Render for DraftDrag {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .bg(cx.theme().background)
+            .child(self.label.clone())
+    }
+}
+
 impl KeaView {
     /// Draft tab label: the automatic title, or a numbered name while empty.
     pub(in crate::app) fn draft_tab_label(&self, index: usize, cx: &App) -> String {
@@ -115,6 +131,7 @@ impl KeaView {
             .border_color(cx.theme().border)
             .track_scroll(&self.composer_workflow.scroll)
             .overflow_x_scroll();
+        let order: std::rc::Rc<[Entity<InputState>]> = sections.to_vec().into();
         for (index, editor) in sections.iter().enumerate() {
             let label = self.draft_tab_label(index, cx);
             let full = editor
@@ -125,6 +142,12 @@ impl KeaView {
                 .unwrap_or("")
                 .to_owned();
             let is_active = index == active;
+            let drag = DraftDrag {
+                order: order.clone(),
+                from: index,
+                label: label.clone(),
+            };
+            let current = order.clone();
             let mut tab = div()
                 .id(("composer-section", editor.entity_id()))
                 .flex()
@@ -138,21 +161,41 @@ impl KeaView {
                     cx.theme().transparent
                 })
                 .child(
-                    Button::new(("focus-composer-section", editor.entity_id()))
-                        .label(label)
-                        .tooltip(if full.is_empty() {
-                            "Empty draft. Submit sends only the active draft tab.".to_owned()
-                        } else {
-                            format!("{full}\nSubmit sends only the active draft tab.")
+                    div()
+                        .id(("draft-drag", editor.entity_id()))
+                        .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                        .drag_over::<DraftDrag>(move |style, drag, _, cx| {
+                            if drag.order != current || index == drag.from {
+                                return style;
+                            }
+                            let edge = if drag.from < index {
+                                style.border_r_2()
+                            } else {
+                                style.border_l_2()
+                            };
+                            edge.border_color(cx.theme().primary)
                         })
-                        .ghost()
-                        .small()
-                        .selected(is_active)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.select_composer_section(index, cx);
-                            this.composer_workflow.scroll.scroll_to_item(index);
-                            this.focus_editor(window, cx);
-                        })),
+                        .on_drop(cx.listener(move |this, drag: &DraftDrag, window, cx| {
+                            this.reorder_draft(&drag.order, drag.from, index, window, cx);
+                        }))
+                        .child(
+                            Button::new(("focus-composer-section", editor.entity_id()))
+                                .label(label)
+                                .tooltip(if full.is_empty() {
+                                    "Empty draft. Submit sends only the active draft tab."
+                                        .to_owned()
+                                } else {
+                                    format!("{full}\nSubmit sends only the active draft tab.")
+                                })
+                                .ghost()
+                                .small()
+                                .selected(is_active)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.select_composer_section(index, cx);
+                                    this.composer_workflow.scroll.scroll_to_item(index);
+                                    this.focus_editor(window, cx);
+                                })),
+                        ),
                 );
             tab = tab.child(
                 Button::new(("close-composer-section", editor.entity_id()))

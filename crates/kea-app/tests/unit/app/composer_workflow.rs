@@ -364,3 +364,35 @@ fn the_only_draft_can_be_moved_and_leaves_an_empty_draft(cx: &mut TestAppContext
     });
     window.update(cx, |_, _, _| {}).unwrap();
 }
+
+#[gpui::test]
+fn reorder_tracks_editor_identity_and_rejects_stale_order(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    cx.add_window(|window, cx| {
+        let view = make_view(window, cx);
+        view.update(cx, |this, cx| {
+            write_at(this, "one", 3, window, cx);
+            this.add_composer_section(window, cx);
+            this.add_composer_section(window, cx);
+            let order = this.composer_workflow.sections.clone();
+            this.reorder_draft(&order, 0, 2, window, cx);
+            let changed = this.composer_workflow.sections.clone();
+            assert_eq!(
+                changed,
+                [order[1].clone(), order[2].clone(), order[0].clone()]
+            );
+            assert_eq!(this.editor, order[2]);
+            assert_eq!(this.composer_workflow.active, 1);
+            this.reorder_draft(&order, 1, 0, window, cx);
+            assert_eq!(this.composer_workflow.sections, changed);
+            this.undo_composer_layout(false, window, cx);
+            assert_eq!(this.composer_workflow.sections, order);
+            this.undo_composer_layout(true, window, cx);
+            assert_eq!(this.composer_workflow.sections, changed);
+            this.reorder_draft(&changed, 1, 0, window, cx);
+            assert_eq!(this.composer_workflow.active, 0);
+            assert_eq!(this.editor, order[2]);
+        });
+        Root::new(view, window, cx)
+    });
+}
