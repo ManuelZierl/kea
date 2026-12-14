@@ -107,6 +107,13 @@ assert_bytes ''
 key Return
 assert_bytes '1b5b3230307e66697273740a2d2d2d0a7365636f6e641b5b3230317e0d'
 
+# The semantic split shortcut consumes only the standalone marker.
+start_fixture shortcut-split
+put_clipboard $'first\n---\nsecond'
+key ctrl+v End Home Up ctrl+shift+s
+assert_draft second
+assert_bytes ''
+
 # The marker hint is a direct mouse action, not another menu. Focus moves to the
 # following draft tab; tabs are titled from their first line and stay usable.
 start_fixture direct-split
