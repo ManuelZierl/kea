@@ -78,3 +78,14 @@ fn capacity_failure_returns_ownership_and_does_not_change_selection() {
     tabs.remove(TabId(0));
     assert!(tabs.insert(12345).is_ok());
 }
+
+#[test]
+fn preview_crosses_original_midpoints_in_both_directions() {
+    let widths = [120., 40., 200.];
+    assert_eq!(drag_slot(&widths, 0, 139.), Some(0));
+    assert_eq!(drag_slot(&widths, 0, 140.), Some(1));
+    assert_eq!(drag_slot(&widths, 0, 260.), Some(2));
+    assert_eq!(drag_slot(&widths, 2, 60.), Some(1));
+    assert_eq!(drag_slot(&widths, 2, 59.), Some(0));
+    assert_eq!(drag_slot(&widths, 3, 10.), None);
+}

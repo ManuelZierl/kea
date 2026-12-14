@@ -29,6 +29,9 @@ compose → submit → keep working → interact with the TUI when needed
 └──────────────────────────────────────────────────────┘
 ```
 
+Drag a terminal tab along the strip to preview its new position. Release inside
+the strip to commit the order or outside to cancel.
+
 The split is draggable. The default live UI keeps terminal + composer central; detailed replay controls appear when History is entered, and optional command blocks are a side inspector.
 
 There is no hidden Document/PTY mode. Focus changes which surface receives input; it does not swap processes or execution models.

@@ -145,3 +145,17 @@ impl<T> Tabs<T> {
 #[cfg(test)]
 #[path = "../tests/unit/tabs.rs"]
 mod tests;
+
+/// Resolve a drop against the original strip, independent of animated offsets.
+pub fn drag_slot(widths: &[f32], from: usize, x: f32) -> Option<usize> {
+    widths.get(from)?;
+    let mut left = 0.;
+    let mut slot = 0;
+    for (index, width) in widths.iter().enumerate() {
+        if index != from && x >= left + width * 0.5 {
+            slot += 1;
+        }
+        left += width;
+    }
+    Some(slot)
+}
