@@ -225,3 +225,21 @@ routing. Native shell tests exercise Bash history and status preservation. The
 Linux desktop smoke checks actual click/type interaction and guarded submission.
 Graphical Windows/PSReadLine, macOS, zsh and real remote/TUI provider acceptance
 must be reported separately; compilation is not a substitute for those checks.
+
+## PSReadLine insertion experiment
+
+The isolated receiver prototype in `crates/kea-app/src/shell/native-multiline.ps1`
+is excluded from startup. On Linux with PowerShell 7.7.1 and PSReadLine 2.4.5,
+`python3 scripts/test-psreadline-insertion.py` (requires pexpect and pwsh)
+tested a complete multiline statement in an empty native buffer and refusal
+after typing a character. The test owns a disposable PTY and temporary home.
+The test binding is specific to that environment.
+
+Kea still requires negotiated bracketed paste for live multiline delivery.
+Before enabling native insertion, bind a single authorized request to the
+terminal, editor, receiver generation and exact payload. A ready report cannot
+establish capability. Keep payloads out of simulated key sequences, clipboard
+and process arguments. Invalidate the request on intervening input or context
+change. A failed or missing acknowledgment must preserve the draft and must
+never trigger a retry. Test Windows PowerShell and PowerShell 7 with user
+profiles and conflicting bindings before enabling the adapter.
