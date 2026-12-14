@@ -111,3 +111,60 @@ fn forgetting_does_not_reappear_in_search_and_limits_are_bounded() {
 fn display_summary_does_not_change_stored_text() {
     assert_eq!(summary("a\n😀b", 3), "a↵😀…");
 }
+
+#[test]
+#[ignore = "manual timing, run with optimized standalone harness"]
+fn history_search_timings() {
+    for count in [0, 100, 1000, 5000] {
+        let mut library = Library::default();
+        for n in 0..count {
+            let body = if n % 50 == 0 {
+                "long prompt ".repeat(1000)
+            } else {
+                String::new()
+            };
+            library
+                .insert(entry(&format!("echo {n} {body}"), None))
+                .unwrap();
+        }
+        for query in ["", "echo 42"] {
+            let mut samples = Vec::new();
+            for _ in 0..51 {
+                let start = std::time::Instant::now();
+                std::hint::black_box(library.search(query, None, now_ms()).unwrap());
+                samples.push(start.elapsed().as_micros());
+            }
+            let first = samples.remove(0);
+            samples.sort_unstable();
+            println!(
+                "{count} {query:?} first={first} p50={} p95={} us",
+                samples[24], samples[47]
+            );
+        }
+    }
+}
+
+#[test]
+fn empty_search_shows_recent_submissions_before_newer_named_memories() {
+    let mut library = Library::default();
+    let mut saved = entry("scratch-draft", None);
+    saved.name = Some("Smoke memory".into());
+    saved.submitted_ms = 3;
+    library.insert(saved).unwrap();
+    let mut recent = entry("reverse-search-probe", None);
+    recent.submitted_ms = 2;
+    library.insert(recent).unwrap();
+    let mut older = entry("old command", Some("/here"));
+    older.submitted_ms = 1;
+    library.insert(older).unwrap();
+
+    let hits = library.search("", Some("/here"), 4).unwrap();
+    assert_eq!(hits[0].entry.text, "reverse-search-probe");
+    assert_eq!(hits[1].entry.text, "old command");
+    assert_eq!(hits[2].entry.text, "scratch-draft");
+
+    let hits = library.search("s", None, 4).unwrap();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].entry.text, "scratch-draft");
+    assert_eq!(hits[1].entry.text, "reverse-search-probe");
+}

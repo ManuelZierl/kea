@@ -1,11 +1,17 @@
 //! A bounded worker owns disk I/O and ranking. Failure cannot delay PTY submission.
+use crate::reverse_search::{MAX_ENTRIES, MAX_RETAINED_BYTES};
 use crate::{
     reverse_search::store::Store,
     reverse_search::{now_ms, Entry, Hit, Library},
 };
-use std::{collections::HashSet, path::PathBuf, sync::mpsc};
+use std::{
+    collections::{HashSet, VecDeque},
+    path::PathBuf,
+    sync::{mpsc, Arc, Mutex},
+};
 
 pub enum Request {
+    Wake,
     Refresh,
     Search {
         generation: u64,
@@ -19,6 +25,7 @@ pub enum Request {
 
 pub enum Reply {
     Results {
+        query: String,
         generation: u64,
         hits: Vec<Hit>,
         error: Option<String>,
@@ -30,15 +37,66 @@ pub enum Reply {
     OperationFailed(String),
 }
 
+type Envelope = (Request, mpsc::SyncSender<Reply>);
+
+#[derive(Default)]
+struct Inbox {
+    records: VecDeque<(Entry, mpsc::SyncSender<Reply>)>,
+    bytes: usize,
+}
+
+impl Inbox {
+    fn push(&mut self, entry: Entry, sender: mpsc::SyncSender<Reply>) -> Result<(), String> {
+        entry.validate()?;
+        let size = entry.retained_bytes();
+        let mut lost = false;
+        while self.records.len() >= MAX_ENTRIES || self.bytes + size > MAX_RETAINED_BYTES {
+            let Some((old, _)) = self.records.pop_front() else {
+                return Err("Submission exceeds history capacity.".into());
+            };
+            self.bytes -= old.retained_bytes();
+            lost = true;
+        }
+        self.bytes += size;
+        self.records.push_back((entry, sender));
+        if lost {
+            Err("History backlog full. Oldest queued input discarded.".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct WorkspaceHistory {
+    requests: mpsc::SyncSender<Envelope>,
+    inbox: Arc<Mutex<Inbox>>,
+}
+
+impl WorkspaceHistory {
+    pub fn connect(&self) -> Worker {
+        let (sender, replies) = mpsc::sync_channel(32);
+        Worker {
+            workspace: self.clone(),
+            sender,
+            replies,
+        }
+    }
+}
+
 pub struct Worker {
-    requests: mpsc::SyncSender<Request>,
+    pub workspace: WorkspaceHistory,
+    sender: mpsc::SyncSender<Reply>,
     pub replies: mpsc::Receiver<Reply>,
 }
 
 impl Worker {
     pub fn start(directory: Option<PathBuf>, persist_history: bool) -> Result<Self, String> {
-        let (requests, receiver) = mpsc::sync_channel(32);
+        let (requests, receiver) = mpsc::sync_channel::<Envelope>(32);
         let (sender, replies) = mpsc::sync_channel(32);
+        let initial = sender.clone();
+        let inbox = Arc::new(Mutex::new(Inbox::default()));
+        let pending = inbox.clone();
         std::thread::Builder::new()
             .name("kea-input-memory".into())
             .spawn(move || {
@@ -51,25 +109,55 @@ impl Worker {
                 // Load existing durable records before accepting new writes so retention
                 // accounting does not start from zero in each process.
                 if let Some(reply) = worker.handle(Request::Refresh) {
-                    if sender.send(reply).is_err() {
-                        return;
-                    }
+                    let _ = initial.send(reply);
                 }
-                for request in receiver {
+                drop(initial);
+                for (request, destination) in receiver {
+                    // Take the batch before doing any disk work. A full request
+                    // channel already guarantees a wakeup for the next batch.
+                    let batch = std::mem::take(&mut *pending.lock().unwrap());
+                    for (entry, origin) in batch.records {
+                        if let Some(reply) = worker.handle(Request::Record(entry)) {
+                            let _ = origin.send(reply);
+                        }
+                    }
                     let reply = worker.handle(request);
                     if let Some(reply) = reply {
-                        if sender.send(reply).is_err() {
-                            break;
-                        }
+                        // Closing one tab must not stop other clients.
+                        let _ = destination.send(reply);
                     }
                 }
             })
             .map_err(|e| format!("Input-memory worker could not start: {e}"))?;
-        Ok(Self { requests, replies })
+        Ok(Self {
+            workspace: WorkspaceHistory { requests, inbox },
+            sender,
+            replies,
+        })
     }
 
     pub fn send(&self, request: Request) -> Result<(), String> {
-        self.requests.try_send(request).map_err(|error| match error {
+        if let Request::Record(entry) = request {
+            if entry.text.starts_with(' ') || entry.text.trim().is_empty() {
+                return Ok(());
+            }
+            let mut inbox = self.workspace.inbox.lock().unwrap();
+            let wake = inbox.records.is_empty();
+            let result = inbox.push(entry, self.sender.clone());
+            drop(inbox);
+            if !wake {
+                return result;
+            }
+            return match self
+                .workspace
+                .requests
+                .try_send((Request::Wake, self.sender.clone()))
+            {
+                Err(mpsc::TrySendError::Disconnected(_)) => Err("History worker stopped.".into()),
+                _ => result,
+            };
+        }
+        self.workspace.requests.try_send((request, self.sender.clone())).map_err(|error| match error {
             mpsc::TrySendError::Full(_) => "Input-memory worker is busy; this memory operation was not queued. Terminal execution is unaffected.".into(),
             mpsc::TrySendError::Disconnected(_) => "Input-memory worker stopped. Terminal execution is unaffected.".into(),
         })
@@ -106,6 +194,7 @@ impl State {
 
     fn handle(&mut self, request: Request) -> Option<Reply> {
         match request {
+            Request::Wake => None,
             Request::Refresh => match self.refresh() {
                 Ok(warnings) if warnings.is_empty() => None,
                 Ok(warnings) => Some(Reply::Warning(warnings.join(" "))),
@@ -122,6 +211,7 @@ impl State {
                         Err(error) => (vec![], Some(error)),
                     };
                 Some(Reply::Results {
+                    query,
                     generation,
                     hits,
                     error,
@@ -133,8 +223,22 @@ impl State {
                 if entry.text.starts_with(' ') || entry.text.trim().is_empty() {
                     return None;
                 }
-                if let Err(error) = self.library.insert(entry.clone()) {
+                if let Err(error) = entry.validate() {
                     return Some(Reply::Warning(error));
+                }
+                while let Err(error) = self.library.insert(entry.clone()) {
+                    let Some(oldest) = self
+                        .library
+                        .entries()
+                        .iter()
+                        .filter(|old| old.name.is_none() && self.ephemeral.contains(&old.id))
+                        .min_by_key(|old| old.submitted_ms)
+                        .map(|old| old.id.clone())
+                    else {
+                        return Some(Reply::Warning(error));
+                    };
+                    self.library.remove(&oldest);
+                    self.ephemeral.remove(&oldest);
                 }
                 self.ephemeral.insert(entry.id.clone());
                 if self.persist_history {

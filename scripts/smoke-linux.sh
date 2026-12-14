@@ -418,7 +418,9 @@ sleep .5
 shopt -s nullglob
 memory_files=("$KEA_MEMORY_DIR"/*.kmem)
 [[ ${#memory_files[@]} -eq 1 ]] || { echo 'Named memory was not persisted'; exit 1; }
-key ctrl+a BackSpace
+# Both entries match "s". A typed query ranks the named memory first,
+# whereas an empty query now prioritizes recent submissions.
+key ctrl+a s
 sleep .4
 # The last result is history; Up must take selection back to the saved memory
 # even though the pointer remains over the historical row.
@@ -431,6 +433,7 @@ key ctrl+a ctrl+c
 assert_clipboard 'scratch-draft'
 key ctrl+a BackSpace
 key ctrl+r
+xdotool type --clearmodifiers --delay 10 'Smoke'
 sleep .4
 # Open Actions with the mouse, select Forget by keyboard, then confirm by mouse.
 smoke_click 590 "$((HEIGHT-270))"

@@ -48,8 +48,10 @@ fn private_submissions_are_not_recorded_and_search_does_not_write() {
             generation,
             hits,
             error,
+            query,
         }) => {
             assert_eq!(generation, 7);
+            assert_eq!(query, "public");
             assert_eq!(hits.len(), 1);
             assert!(error.is_none());
         }
@@ -266,4 +268,54 @@ fn worker_searches_with_generation_and_disconnects_cleanly() {
         }
         _ => panic!("Expected search result"),
     }
+}
+
+#[test]
+fn closing_the_originating_tab_keeps_session_history_private_to_the_workspace() {
+    let source = Worker::start(None, false).unwrap();
+    let other = source.workspace.connect();
+    for text in ["first", " private", "last"] {
+        let mut entry = Entry::submitted(text.into(), InputKind::Posix, None);
+        entry.submitted_ms = if text == "last" { 2 } else { 1 };
+        source.send(Request::Record(entry)).unwrap();
+    }
+    drop(source);
+    other
+        .send(Request::Search {
+            generation: 1,
+            query: String::new(),
+            directory: None,
+        })
+        .unwrap();
+    let Reply::Results { hits, .. } = other
+        .replies
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap()
+    else {
+        panic!("missing results")
+    };
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].entry.text, "last");
+}
+
+#[test]
+fn full_request_queue_does_not_drop_submitted_history() {
+    let (requests, _receiver) = mpsc::sync_channel(0);
+    let worker = WorkspaceHistory {
+        requests,
+        inbox: Arc::default(),
+    }
+    .connect();
+    for n in 0..100 {
+        worker
+            .send(Request::Record(Entry::submitted(
+                format!("echo {n}"),
+                InputKind::Posix,
+                None,
+            )))
+            .unwrap();
+    }
+    let inbox = worker.workspace.inbox.lock().unwrap();
+    assert_eq!(inbox.records.len(), 100);
+    assert_eq!(inbox.records.back().unwrap().0.text, "echo 99");
 }

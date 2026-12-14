@@ -171,14 +171,19 @@ impl Library {
             }
             // Names are searched too, but shell dialect and cwd are filters/labels,
             // not extra fuzzy text that could produce surprising command matches.
-            let body = entry.text.to_lowercase();
-            let name = entry.name.as_deref().unwrap_or_default().to_lowercase();
-            let Some(quality) = words.iter().try_fold(0_i64, |sum, word| {
-                fuzzy_score(&body, word)
-                    .max(fuzzy_score(&name, word))
-                    .map(|score| sum + score)
-            }) else {
-                continue;
+            let quality = if words.is_empty() {
+                0
+            } else {
+                let body = entry.text.to_lowercase();
+                let name = entry.name.as_deref().unwrap_or_default().to_lowercase();
+                let Some(quality) = words.iter().try_fold(0_i64, |sum, word| {
+                    fuzzy_score(&body, word)
+                        .max(fuzzy_score(&name, word))
+                        .map(|score| sum + score)
+                }) else {
+                    continue;
+                };
+                quality
             };
             let local = same_directory(entry.directory.as_deref(), directory);
             let key = (entry.kind, entry.text.as_str());
@@ -217,6 +222,14 @@ impl Library {
                 + if hit.entry.name.is_some() { 70 } else { 0 };
         }
         hits.sort_by(|a, b| {
+            if words.is_empty() {
+                return a
+                    .entry
+                    .name
+                    .is_some()
+                    .cmp(&b.entry.name.is_some())
+                    .then_with(|| b.latest_ms.cmp(&a.latest_ms));
+            }
             b.score
                 .cmp(&a.score)
                 .then_with(|| b.latest_ms.cmp(&a.latest_ms))
