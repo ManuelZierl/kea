@@ -98,6 +98,9 @@ shell translation, receiver selection or submission.
 
 ## Persistence and privacy
 
+Automatic history is shared by terminal tabs for the life of Kea, including after
+the originating tab closes. Ctrl+Up and Ctrl+Down remain tab-local. Empty queries
+show newest submissions first. Type to rank matches including named memories.
 Automatic history is session-only by default. Enable durable compose history in
 `settings.conf`:
 

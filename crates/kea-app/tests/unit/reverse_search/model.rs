@@ -111,3 +111,35 @@ fn forgetting_does_not_reappear_in_search_and_limits_are_bounded() {
 fn display_summary_does_not_change_stored_text() {
     assert_eq!(summary("a\n😀b", 3), "a↵😀…");
 }
+
+#[test]
+#[ignore = "manual timing, run with optimized standalone harness"]
+fn history_search_timings() {
+    for count in [0, 100, 1000, 5000] {
+        let mut library = Library::default();
+        for n in 0..count {
+            let body = if n % 50 == 0 {
+                "long prompt ".repeat(1000)
+            } else {
+                String::new()
+            };
+            library
+                .insert(entry(&format!("echo {n} {body}"), None))
+                .unwrap();
+        }
+        for query in ["", "echo 42"] {
+            let mut samples = Vec::new();
+            for _ in 0..51 {
+                let start = std::time::Instant::now();
+                std::hint::black_box(library.search(query, None, now_ms()).unwrap());
+                samples.push(start.elapsed().as_micros());
+            }
+            let first = samples.remove(0);
+            samples.sort_unstable();
+            println!(
+                "{count} {query:?} first={first} p50={} p95={} us",
+                samples[24], samples[47]
+            );
+        }
+    }
+}

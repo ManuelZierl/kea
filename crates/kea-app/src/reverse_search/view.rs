@@ -4,7 +4,7 @@ use crate::{
     config::keybindings::{Action, Invoke},
     reverse_search::{
         store::data_directory,
-        worker::{Reply, Request, Worker},
+        worker::{Reply, Request, Worker, WorkspaceHistory},
     },
     reverse_search::{summary, Entry, Hit, InputKind, MAX_RESULTS},
 };
@@ -140,14 +140,20 @@ pub struct ReverseSearchView {
     _pump: Task<()>,
 }
 
+#[derive(Default)]
+struct HistoryService([Option<WorkspaceHistory>; 2]);
+impl gpui::Global for HistoryService {}
+
 impl ReverseSearchView {
     pub fn new(persistent_history: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with_worker(
-            Worker::start(data_directory(), persistent_history),
-            persistent_history,
-            window,
-            cx,
-        )
+        let service = &mut cx.default_global::<HistoryService>().0[usize::from(persistent_history)];
+        let worker = match service {
+            Some(workspace) => Ok(workspace.connect()),
+            None => Worker::start(data_directory(), persistent_history).inspect(|worker| {
+                *service = Some(worker.workspace.clone());
+            }),
+        };
+        Self::with_worker(worker, persistent_history, window, cx)
     }
 
     fn with_worker(
@@ -283,8 +289,13 @@ impl ReverseSearchView {
             state.set_value(self.original.clone(), window, cx);
             state.focus(window, cx);
         });
-        self.request(Request::Refresh, cx);
         self.invalidate_query();
+        // Queue the warm search immediately, ahead of any directory scan.
+        // Re-run the current query after the refresh to reconcile other instances.
+        self.poll(window, cx);
+        if self.request(Request::Refresh, cx) {
+            self.query_dirty = true;
+        }
         cx.notify();
     }
 
@@ -330,10 +341,13 @@ impl ReverseSearchView {
                         && generation == self.generation
                         && matches!(self.mode, Mode::Results)
                     {
+                        let selected_id = self.hits.get(self.selected).map(|hit| &hit.entry.id);
+                        self.selected = selected_id
+                            .and_then(|id| hits.iter().position(|hit| &hit.entry.id == id))
+                            .unwrap_or(0);
                         self.hits = hits;
                         self.query_error = error;
                         self.visible_generation = Some(generation);
-                        self.selected = 0;
                         cx.notify();
                     }
                 }
