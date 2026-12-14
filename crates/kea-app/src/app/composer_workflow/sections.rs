@@ -545,3 +545,42 @@ impl KeaView {
         }
     }
 }
+
+impl KeaView {
+    pub(super) fn reorder_draft(
+        &mut self,
+        order: &[Entity<InputState>],
+        from: usize,
+        to: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if from == to
+            || from >= order.len()
+            || to >= order.len()
+            || order != self.composer_workflow.sections
+            || !self.visible
+            || self.editor.update(cx, |state, cx| {
+                state.marked_text_range(window, cx).is_some()
+            })
+        {
+            return;
+        }
+        let before = self.snapshot_layout(cx);
+        if before.bytes().saturating_mul(2) > MAX_LAYOUT_HISTORY_BYTES {
+            self.notice = Some("Drafts exceed the undo limit. Order unchanged.".into());
+            cx.notify();
+            return;
+        }
+        let mut editors = order.to_vec();
+        let moved = editors.remove(from);
+        editors.insert(to, moved);
+        let Some(active) = editors.iter().position(|editor| editor == &self.editor) else {
+            return;
+        };
+        command_editor::cancel_submission_candidate(cx);
+        self.composer_workflow.move_open = false;
+        self.install_layout(editors, active, window, cx);
+        self.retain_layout_change(before, cx);
+    }
+}

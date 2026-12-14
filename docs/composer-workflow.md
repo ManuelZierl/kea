@@ -46,6 +46,10 @@ plan can be sent in order. With two or more
 drafts, a tab strip appears above the editor; only the active draft is shown, at
 full composer size.
 
+Drag a draft title onto another title in the same terminal to take its position.
+The highlighted edge shows where it will land. The active editor stays active.
+Undo draft tab change restores the previous order.
+
 - **Titles are automatic:** the first meaningful line of the draft, shortened to
   24 characters. Blank lines, code fences, `---` and `::` shorthand are skipped;
   an empty draft is shown as *Draft N*. Hover a tab for its full first line.
