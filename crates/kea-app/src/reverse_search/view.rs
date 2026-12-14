@@ -333,12 +333,14 @@ impl ReverseSearchView {
             let reply = self.worker.as_ref().map(|worker| worker.replies.try_recv());
             match reply {
                 Some(Ok(Reply::Results {
+                    query,
                     generation,
                     hits,
                     error,
                 })) => {
                     if self.open
                         && generation == self.generation
+                        && self.query.read(cx).value().as_ref() == query.as_str()
                         && matches!(self.mode, Mode::Results)
                     {
                         let selected_id = self.hits.get(self.selected).map(|hit| &hit.entry.id);

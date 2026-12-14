@@ -25,6 +25,7 @@ pub enum Request {
 
 pub enum Reply {
     Results {
+        query: String,
         generation: u64,
         hits: Vec<Hit>,
         error: Option<String>,
@@ -210,6 +211,7 @@ impl State {
                         Err(error) => (vec![], Some(error)),
                     };
                 Some(Reply::Results {
+                    query,
                     generation,
                     hits,
                     error,

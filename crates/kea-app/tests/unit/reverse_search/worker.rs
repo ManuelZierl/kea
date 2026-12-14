@@ -48,8 +48,10 @@ fn private_submissions_are_not_recorded_and_search_does_not_write() {
             generation,
             hits,
             error,
+            query,
         }) => {
             assert_eq!(generation, 7);
+            assert_eq!(query, "public");
             assert_eq!(hits.len(), 1);
             assert!(error.is_none());
         }
