@@ -65,6 +65,45 @@ fn removing_active_selects_neighbor_without_dropping_other_contexts() {
 }
 
 #[test]
+fn transfer_moves_the_same_allocation_and_preserves_identity() {
+    let mut source = Tabs::default();
+    let mut destination = Tabs::default();
+    let session = Box::new(String::from("draft"));
+    let address = std::ptr::from_ref(session.as_ref());
+    let first = source.insert(session).unwrap();
+    let other = destination.insert(Box::default()).unwrap();
+    assert_ne!(first, other);
+    assert!(!source.transfer_to(first, &mut destination, 2));
+    assert_eq!(source.active_id(), Some(first));
+    assert_eq!(destination.active_id(), Some(other));
+    assert!(source.transfer_to(first, &mut destination, 0));
+    assert!(source.is_empty());
+    assert_eq!(source.active_id(), None);
+    assert_eq!(destination.active_id(), Some(first));
+    assert_eq!(destination.adjacent(true), Some(other));
+    assert_eq!(
+        std::ptr::from_ref(destination.active().unwrap().as_ref()),
+        address
+    );
+    assert!(!source.transfer_to(first, &mut destination, 0));
+    assert!(destination.transfer_to(first, &mut source, 0));
+    assert_eq!(destination.active_id(), Some(other));
+    assert_eq!(source.active_id(), Some(first));
+}
+
+#[test]
+fn full_destination_keeps_the_source_session() {
+    let mut source = Tabs::default();
+    let mut destination = Tabs::default();
+    let id = source.insert(42).unwrap();
+    for n in 0..MAX_TERMINALS {
+        destination.insert(n).unwrap();
+    }
+    assert!(!source.transfer_to(id, &mut destination, 0));
+    assert_eq!(source.active(), Some(&42));
+}
+
+#[test]
 fn capacity_failure_returns_ownership_and_does_not_change_selection() {
     let mut tabs = Tabs::default();
     for n in 0..MAX_TERMINALS {
@@ -75,7 +114,8 @@ fn capacity_failure_returns_ownership_and_does_not_change_selection() {
     assert_eq!(tabs.insert(12345), Err(12345));
     assert_eq!(tabs.len(), MAX_TERMINALS);
     assert_eq!(tabs.active_id(), active);
-    tabs.remove(TabId(0));
+    let first = tabs.iter().next().unwrap().0;
+    tabs.remove(first).unwrap();
     assert!(tabs.insert(12345).is_ok());
 }
 
