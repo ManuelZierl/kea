@@ -1,6 +1,15 @@
 //! UI-independent ownership and selection of terminal contexts.
 //! A tab owns its whole terminal/composer context; indices are never identities.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
+// Reserve a stable ID before the view creates its history and subscriptions.
+fn reserve_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .unwrap_or(u64::MAX)
+}
+
 pub const MAX_TERMINALS: usize = 32;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -17,7 +26,7 @@ impl<T> Default for Tabs<T> {
         Self {
             entries: Vec::new(),
             active: None,
-            next_id: 0,
+            next_id: reserve_id(),
         }
     }
 }
@@ -63,7 +72,7 @@ impl<T> Tabs<T> {
             return Err(value);
         }
         let id = self.next_id();
-        self.next_id += 1;
+        self.next_id = reserve_id();
         self.entries.push((id, value));
         self.active = Some(id);
         Ok(id)
@@ -102,6 +111,20 @@ impl<T> Tabs<T> {
                 .map(|entry| entry.0);
         }
         Some(value)
+    }
+
+    /// Move one owned context to another strip. Validate both endpoints
+    /// before touching selection or taking ownership from the source.
+    pub fn transfer_to(&mut self, id: TabId, destination: &mut Self, slot: usize) -> bool {
+        if destination.is_full() || slot > destination.len() || destination.get(id).is_some() {
+            return false;
+        }
+        let Some(context) = self.remove(id) else {
+            return false;
+        };
+        destination.entries.insert(slot, (id, context));
+        destination.active = Some(id);
+        true
     }
 
     /// Move to the target's slot, preserving the selected terminal's identity.
