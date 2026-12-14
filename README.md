@@ -65,6 +65,23 @@ cd kea
 cargo run --locked --release
 ```
 
+### Try your first command
+
+1. Open a fresh local shell. Click the **composer** below the terminal and type
+   `echo hello`. Press **Ctrl+Enter** to submit.
+2. If Kea asks for confirmation, check which program is waiting above. Press
+   **Enter** to send to that program or **Esc** to keep editing. Look for
+   `hello` in the terminal.
+3. Press **Ctrl+Up** in the composer. Change `hello` to `again`. Recall leaves
+   the command in the editor until you submit it. **Ctrl+R** searches earlier
+   input and **Enter** inserts a match.
+4. Press **Ctrl+L** to work directly in the terminal. In a terminal app such as
+   Vim, keys now go to the app. Press **Ctrl+L** again to return to the composer.
+
+In the composer, **Enter** adds a line outside confirmation and search.
+Try two lines of `echo` commands in a shell with bracketed paste enabled.
+If the shell cannot accept multiline input safely, submit one line at a time.
+
 ### Everyday shortcuts
 
 | Action | Default |
