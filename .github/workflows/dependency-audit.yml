@@ -1,0 +1,41 @@
+name: Locked dependency audit
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - Cargo.lock
+      - .github/workflows/dependency-audit.yml
+  schedule:
+    - cron: '24 6 * * 1'
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the RustSec release archive
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 --output audit.tgz https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz
+          echo 'b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59  audit.tgz' | sha256sum --check
+          tar xzf audit.tgz --strip-components=1 cargo-audit-x86_64-unknown-linux-gnu-v0.23.0/cargo-audit
+      - name: Audit the committed lockfile
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          ./cargo-audit audit --file "$GITHUB_WORKSPACE/Cargo.lock" --json > report.json || status=$?
+          python3 - <<'PY'
+          import json
+          with open("report.json") as source:
+              report = json.load(source)
+          print("Database", report["database"]["last-commit"])
+          print("Advisory matches", report["vulnerabilities"]["count"])
+          for kind, entries in report["warnings"].items():
+              print(kind, len(entries))
+          PY
+          exit "${status:-0}"

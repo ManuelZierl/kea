@@ -19,3 +19,21 @@ Kea runs commands with the user's permissions; it is not a sandbox. Saved sessio
 persisted drafts and memories are unencrypted and can contain sensitive text.
 Shell metadata is interoperability data, not authenticated provenance. Historical
 replay must never execute commands or emit terminal side effects.
+
+## Release review
+
+For regular 0.x releases, review the exact candidate lockfile before tagging
+and document the supported release line in the release notes. The alpha support
+policy above remains in effect until a regular release ships.
+
+Run `cargo audit --file Cargo.lock` with cargo-audit 0.23.0 and the latest
+RustSec database. Keep the full report private. The dependency audit workflow
+publishes counts and the advisory database revision and preserves the tool's
+exit status. An advisory match requires review of the dependency path, target
+platforms, enabled features and patched versions. Track any exception with its
+owner, justification and expiry. Review yanked, unmaintained and unsound
+warnings separately. Do not blanket-ignore an advisory class.
+
+The lockfile check cannot assess local changes to vendored GPUI or verify the
+license notices shipped in installers. Compare vendored changes to upstream
+and inspect each final archive and installer separately.
