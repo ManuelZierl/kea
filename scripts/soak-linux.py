@@ -1,0 +1,131 @@
+"""Opt-in Kea endurance workload. Launch the desktop only inside fresh Xvfb."""
+import argparse
+import json
+import os
+from pathlib import Path
+import platform
+import select
+import subprocess as sp
+import sys
+import tempfile
+import time
+import tty
+
+SCRIPT = Path(__file__).resolve()
+
+
+def workload(seconds, interval):
+    tty.setraw(0)
+    start = time.monotonic()
+    count = 0
+    while time.monotonic() - start < seconds + 90:
+        payload = "".join(f"sample {count + i:09d} kea soak\r\n" for i in range(1000))
+        sys.stdout.write(payload)
+        sys.stdout.flush()
+        count += 1000
+        if select.select([sys.stdin], [], [], interval)[0]:
+            # The driver only edits drafts. Any input to this child is a failure.
+            Path("unexpected-input").touch()
+            return
+
+
+def sample(pid, root):
+    proc = Path("/proc") / str(pid)
+    fields = (proc / "stat").read_text().rsplit(")", 1)[1].split()
+    children = set()
+    for path in proc.glob("task/*/children"):
+        children.update(path.read_text().split())
+    return dict(rss_bytes=int(fields[21]) * os.sysconf("SC_PAGE_SIZE"),
+                cpu_seconds=(int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK"),
+                children=len(children), descriptors=len(list((proc / "fd").iterdir())),
+                disk_bytes=sum(p.stat().st_size for p in root.rglob("*") if p.is_file()))
+
+
+def drive(binary, duration, interval):
+    def x(*args):
+        return sp.check_output(["xdotool", *args], text=True, timeout=35 if args[0] == "search" else 5).strip()
+
+    def key(*chords):
+        for chord in chords:
+            if x("getwindowfocus") != window:
+                raise RuntimeError("lost focus")
+            x("key", "--clearmodifiers", chord)
+            time.sleep(.2)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        os.chdir(root)
+        (root / "settings").write_text("check_for_updates = false\n")
+        (root / "keys").touch()
+        env = dict(HOME=tmp, SHELL="/bin/bash", PATH="/usr/bin:/bin",
+                   DISPLAY=os.environ["DISPLAY"], XAUTHORITY=os.environ["XAUTHORITY"],
+                   XDG_RUNTIME_DIR=tmp, KEA_SETTINGS=str(root / "settings"),
+                   KEA_KEYBINDINGS=str(root / "keys"), KEA_MEMORY_DIR=str(root / "memory"),
+                   LANG="C.UTF-8")
+        app = sp.Popen([binary, "--direct", "--", sys.executable, str(SCRIPT),
+                        "--fixture", "--seconds", str(duration), "--interval", str(interval)],
+                       env=env, stdin=sp.DEVNULL, stdout=sp.DEVNULL)
+        try:
+            window = x("search", "--sync", "--onlyvisible", "--name", "^Kea$").splitlines()[0]
+            x("windowfocus", "--sync", window)
+            time.sleep(1)
+            key("ctrl+l")
+            for index in range(10):
+                if index:
+                    key("ctrl+shift+t")
+                    time.sleep(.6)
+                key("ctrl+a")
+                x("type", "--clearmodifiers", f"draft-{index}")
+            start = time.monotonic()
+            previous = sample(app.pid, root)
+            last = start
+            cycle = 0
+            while time.monotonic() - start < duration:
+                if app.poll() is not None or (root / "unexpected-input").exists():
+                    raise RuntimeError("Kea exited or input reached the load fixture")
+                expected = f"draft-{(cycle + 9) % 10}"
+                before = time.monotonic()
+                key("ctrl+a", "ctrl+c")
+                actual = sp.check_output(["xclip", "-selection", "clipboard", "-o"],
+                                         timeout=3, text=True)
+                if expected != actual:
+                    raise RuntimeError(f"draft identity mismatch at cycle {cycle}")
+                latency = time.monotonic() - before
+                key("End", "F6", "75", "ctrl+Tab")
+                time.sleep(min(5, duration))
+                now = time.monotonic()
+                current = sample(app.pid, root)
+                cpu = (current["cpu_seconds"] - previous["cpu_seconds"]) / (now - last)
+                print(json.dumps(dict(current, elapsed=now-start, cpu_cores=cpu,
+                                      copy_roundtrip_s=latency, cycle=cycle)), flush=True)
+                previous, last = current, now
+                cycle += 1
+        finally:
+            app.terminate()
+            try:
+                app.wait(timeout=10)
+            except sp.TimeoutExpired:
+                app.kill()
+                app.wait()
+                raise
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--seconds", type=int, default=86400)
+    parser.add_argument("--interval", type=float, default=30)
+    parser.add_argument("--binary", type=Path, default=Path("target/release/kea"))
+    parser.add_argument("--fixture", action="store_true")
+    parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.seconds <= 0 or args.interval <= 0:
+        parser.error("duration and interval must be positive")
+    if args.fixture:
+        workload(args.seconds, args.interval)
+    elif args.isolated:
+        drive(args.binary.resolve(), args.seconds, args.interval)
+    else:
+        print(json.dumps(dict(commit=sp.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+                              os=platform.platform(), cpus=os.cpu_count(), seconds=args.seconds,
+                              burst_interval=args.interval)), flush=True)
+        sp.run(["xvfb-run", "-a", sys.executable, str(SCRIPT), "--isolated", *sys.argv[1:]], check=True)
