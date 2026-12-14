@@ -72,7 +72,12 @@ impl KeaView {
         if let Some(rec) = recommendation {
             let target = self.editor.clone();
             let label = if split_plan.is_some() {
-                "Split here".into()
+                let shortcut = self.keymap.label_or(Action::SplitComposer, "");
+                if shortcut.is_empty() {
+                    "Split here".into()
+                } else {
+                    format!("Split here · {shortcut}")
+                }
             } else {
                 format!(
                     "Suggestion: {} · {}",

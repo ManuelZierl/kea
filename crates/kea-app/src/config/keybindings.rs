@@ -188,7 +188,7 @@ impl Action {
             Self::MoveTerminalLeft => "Move terminal left",
             Self::MoveTerminalRight => "Move terminal right",
             Self::ComposerActions => "Composer actions",
-            Self::SplitComposer => "Split composer at cursor",
+            Self::SplitComposer => "Split composer at marker or cursor",
             Self::MergeComposer => "Merge with previous section",
             Self::NextComposer => "Next composer section",
             Self::PreviousComposer => "Previous composer section",
@@ -492,7 +492,7 @@ impl Keymap {
             (Action::MoveTerminalLeft, "ctrl-shift-pageup"),
             (Action::MoveTerminalRight, "ctrl-shift-pagedown"),
             (Action::ComposerActions, "ctrl-."),
-            (Action::SplitComposer, "ctrl-alt-enter"),
+            (Action::SplitComposer, "ctrl-shift-s"),
             (Action::NextComposer, "alt-pagedown"),
             (Action::PreviousComposer, "alt-pageup"),
         ] {
@@ -775,7 +775,7 @@ const DEFAULT_KEYBINDINGS_CONF: &str = r#"# Kea keybindings: one `action = short
 # next_draft = ctrl-down
 # reverse_search = ctrl-r
 # composer_actions = ctrl-.
-# split_composer = ctrl-alt-enter
+# split_composer = ctrl-shift-s
 # next_composer = alt-pagedown
 # previous_composer = alt-pageup
 # merge_composer = none

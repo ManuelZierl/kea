@@ -157,3 +157,15 @@ fn draft_titles_use_the_first_meaningful_line() {
         Some(format!("{}…", "ä".repeat(24)))
     );
 }
+
+#[test]
+fn explicit_split_matches_marker_suggestion_or_preserves_literal_dashes() {
+    let source = "first\r\n  --- \r\nsecond";
+    let plan = EditPlan::split(source, 10).unwrap();
+    let suggestion = &recommend(source, 10, "::")[0];
+    let clicked = EditPlan::for_recommendation(source, 10, suggestion, None).unwrap();
+    assert_eq!(plan.sections, clicked.sections);
+    assert_eq!(plan.sections, ["first", "second"]);
+    assert!(plan.is_current(source, 10));
+    assert_eq!(EditPlan::split("x---", 2).unwrap().sections, ["x-", "--"]);
+}
