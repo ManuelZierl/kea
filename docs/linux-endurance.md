@@ -15,8 +15,10 @@ writes 1,000 numbered lines, about 2.88 million per day at the default
 30-second interval. Each cycle checks a different draft through the clipboard,
 visits history, returns live and switches tabs. A lost window, wrong draft,
 unexpected input to the fixture or application exit fails the run. The report
-starts with a JSON header and then contains one JSON sample per cycle; stderr
-and the process exit status are also part of the evidence.
+starts with a JSON header, then one JSON sample per cycle. The final
+`completed` record reports the fixture's flushed line count and verifies
+that all ten original direct children disappeared after termination. A
+missing footer or nonzero exit means the run is incomplete. Keep stderr.
 
 For a quick, isolated regression check (not an endurance result):
 
@@ -29,8 +31,8 @@ with `--binary`. The script requires `xvfb-run`, `xdotool`, `xclip`, Python 3
 and a Vulkan-capable Linux graphics stack. It creates temporary settings,
 memory and home directories and does not use the user's Kea or tmux state.
 
-The header identifies the checkout and load. Record the hardware, graphics
-driver and binary digest with each run. Compare peak RSS and median RSS per
+The header identifies the checkout, binary SHA-256 and load. Record the hardware
+and graphics driver with each run. Compare peak RSS and median RSS per
 hour, CPU core usage, direct children, open descriptors and temporary home
 bytes against repeated runs on the same host. Copy round trips include the
 driver's 400 ms pacing. They can expose stalls but do not measure frame time.

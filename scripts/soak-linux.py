@@ -1,5 +1,6 @@
 """Opt-in Kea endurance workload. Launch the desktop only inside fresh Xvfb."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -24,18 +25,29 @@ def workload(seconds, interval):
         sys.stdout.write(payload)
         sys.stdout.flush()
         count += 1000
+        Path("lines-written").write_text(str(count))
         if select.select([sys.stdin], [], [], interval)[0]:
             # The driver only edits drafts. Any input to this child is a failure.
             Path("unexpected-input").touch()
             return
 
 
-def sample(pid, root):
-    proc = Path("/proc") / str(pid)
-    fields = (proc / "stat").read_text().rsplit(")", 1)[1].split()
+def child_pids(proc):
     children = set()
     for path in proc.glob("task/*/children"):
-        children.update(path.read_text().split())
+        try:
+            children.update(path.read_text().split())
+        except FileNotFoundError:
+            continue  # A worker thread exited during enumeration.
+    return children
+
+
+def sample(pid, root, expected):
+    proc = Path("/proc") / str(pid)
+    fields = (proc / "stat").read_text().rsplit(")", 1)[1].split()
+    children = child_pids(proc)
+    if children != expected or len(children) != 10:
+        raise RuntimeError("terminal child exited or changed")
     return dict(rss_bytes=int(fields[21]) * os.sysconf("SC_PAGE_SIZE"),
                 cpu_seconds=(int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK"),
                 children=len(children), descriptors=len(list((proc / "fd").iterdir())),
@@ -122,7 +134,8 @@ def drive(binary, duration, interval):
                 key("ctrl+a")
                 x("type", "--clearmodifiers", f"draft-{index}")
             start = time.monotonic()
-            previous = sample(app.pid, root)
+            children = child_pids(Path("/proc") / str(app.pid))
+            previous = sample(app.pid, root, children)
             last = start
             cycle = 0
             while time.monotonic() - start < duration:
@@ -138,13 +151,16 @@ def drive(binary, duration, interval):
                 latency = time.monotonic() - before
                 key("End", "F6", "75", "ctrl+Tab")
                 now = time.monotonic()
-                current = sample(app.pid, root)
+                current = sample(app.pid, root, children)
                 cpu = (current["cpu_seconds"] - previous["cpu_seconds"]) / (now - last)
                 print(json.dumps(dict(current, elapsed=now-start, cpu_cores=cpu,
                                       copy_roundtrip_s=latency, cycle=cycle)), flush=True)
                 previous, last = current, now
                 cycle += 1
                 time.sleep(min(interval, max(0, duration - (now - start))))
+            sample(app.pid, root, children)
+            if app.poll() is not None or (root / "unexpected-input").exists():
+                raise RuntimeError("Kea exited or input reached the load fixture")
         finally:
             try:
                 try:
@@ -162,6 +178,14 @@ def drive(binary, duration, interval):
                     raise
             finally:
                 app_log.close()
+        deadline = time.monotonic() + 10
+        while any(Path("/proc", pid).exists() for pid in children):
+            if time.monotonic() >= deadline:
+                raise RuntimeError("terminal processes remained after teardown")
+            time.sleep(.1)
+        print(json.dumps(dict(completed=True, cycles=cycle,
+                              lines_written=int((root / "lines-written").read_text()),
+                              surviving_children=0)), flush=True)
 
 
 if __name__ == "__main__":
@@ -184,7 +208,12 @@ if __name__ == "__main__":
     elif args.isolated:
         drive(args.binary.resolve(), args.seconds, args.interval)
     else:
+        digest = hashlib.sha256()
+        with args.binary.open("rb") as binary:
+            for block in iter(lambda: binary.read(1 << 20), b""):
+                digest.update(block)
         header = dict(
+            sha256=digest.hexdigest(),
             commit=sp.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
             os=platform.platform(),
             cpus=os.cpu_count(),

@@ -69,3 +69,23 @@ key alt+Page_Down
 expect "$second"
 [[ ! -s "$tmp/input" ]]
 echo 'Crash recovery restored both ordered Unicode drafts without sending input.'
+crash
+
+# Fail closed on damaged state, but leave the composer usable and preserve
+# the original file for manual recovery.
+printf 'truncated' > "$snapshot"
+start true
+paste "$second"
+expect "$second"
+crash
+[[ $(cat "$snapshot") == truncated ]]
+
+# A regular file where the worker needs a directory fails even as root.
+mv "${snapshot%/*}" "$tmp/previous"
+printf 'blocked' > "${snapshot%/*}"
+start true
+paste "$first"
+expect "$first"
+crash
+[[ $(cat "${snapshot%/*}") == blocked ]]
+echo 'Damaged and unavailable recovery storage preserved editing without sending input.'
