@@ -1,0 +1,9 @@
+let released = false;
+for unlock in file.ast_match("rust", "self.lease.unlock()") {
+    released = true;
+}
+if !released {
+    for lock in file.ast_match("rust", "lease.try_lock()") {
+        emit(lock.span, "implicit-lease-release");
+    }
+}

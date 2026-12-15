@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "name": "implicit-close",
+      "files": [{ "path": "crates/kea-app/src/editor/recovery.rs", "content": "fn open(lease: File) { lease.try_lock().unwrap(); drop(lease); }" }],
+      "expect": [{ "path": "crates/kea-app/src/editor/recovery.rs", "code": "implicit-lease-release", "kind": "violation" }]
+    },
+    {
+      "name": "explicit-unlock",
+      "files": [{ "path": "crates/kea-app/src/editor/recovery.rs", "content": "fn open(lease: File) { lease.try_lock().unwrap(); } impl Drop for RecoveryStore { fn drop(&mut self) { self.lease.unlock().unwrap(); } }" }],
+      "expect": []
+    }
+  ]
+}

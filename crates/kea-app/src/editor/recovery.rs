@@ -50,7 +50,17 @@ fn validate(groups: &[DraftGroup]) -> io::Result<()> {
 
 pub struct RecoveryStore {
     path: PathBuf,
-    _lease: File,
+    lease: File,
+}
+
+impl Drop for RecoveryStore {
+    fn drop(&mut self) {
+        // Closing alone can leave a Unix lock held by a concurrently forked
+        // child until exec. Release it before the worker acknowledges Stop.
+        if let Err(error) = self.lease.unlock() {
+            eprintln!("Could not release the draft recovery lock: {error}");
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -195,7 +205,7 @@ impl RecoveryStore {
         lease.try_lock().map_err(io::Error::from)?;
         Ok(Some(Self {
             path: directory.join("unsent.kea"),
-            _lease: lease,
+            lease,
         }))
     }
 
@@ -262,6 +272,21 @@ mod tests {
         let store = RecoveryStore::open(&dir, true).unwrap().unwrap();
         assert!(RecoveryStore::open(&dir, true).is_err());
         assert_eq!(store.load().unwrap(), None);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn shutdown_releases_lease_even_with_an_inherited_descriptor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = RecoveryStore::open(tmp.path(), true).unwrap().unwrap();
+        // Model the duplicate descriptor held between fork and exec.
+        let inherited = store.lease.try_clone().unwrap();
+        assert!(RecoveryStore::open(tmp.path(), true).is_err());
+        drop(store);
+        let next = RecoveryStore::open(tmp.path(), true).unwrap().unwrap();
+        drop(inherited);
+        assert!(RecoveryStore::open(tmp.path(), true).is_err());
+        drop(next);
     }
 
     #[test]
