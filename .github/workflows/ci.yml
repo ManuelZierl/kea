@@ -101,8 +101,19 @@ jobs:
             MESA_VK_WSI_FORCE_SW=1 \
             VK_ICD_FILENAMES="${lvp_icds[0]}" \
             LIBGL_ALWAYS_SOFTWARE=1 \
-            timeout 90s xvfb-run -a -s '-screen 0 1280x900x24 +extension DRI3' \
+            KEA_TEST_WINDOW_DRAG=1 \
+            timeout 120s xvfb-run -a -s '-screen 0 2300x900x24 +extension DRI3' \
             dbus-run-session -- bash scripts/smoke-tabs.sh
+      - name: Crash recovery and storage failures
+        run: |
+          set -euo pipefail
+          lvp_icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -e "${lvp_icds[0]}"
+          env -u WAYLAND_DISPLAY -u DISPLAY \
+            MESA_VK_WSI_FORCE_SW=1 VK_ICD_FILENAMES="${lvp_icds[0]}" \
+            LIBGL_ALWAYS_SOFTWARE=1 \
+            timeout 90s xvfb-run -a -s '-screen 0 1280x900x24 +extension DRI3' \
+            dbus-run-session -- bash scripts/smoke-draft-recovery.sh
       - name: Scroll capture acceptance
         shell: bash
         run: |
@@ -157,6 +168,14 @@ jobs:
             LIBGL_ALWAYS_SOFTWARE=1 \
             timeout 180s xvfb-run -a -s '-screen 0 1280x900x24 +extension DRI3' \
             dbus-run-session -- bash scripts/smoke-linux.sh
+      - name: Short ten-terminal endurance regression
+        run: |
+          set -euo pipefail
+          lvp_icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -e "${lvp_icds[0]}"
+          VK_ICD_FILENAMES="${lvp_icds[0]}" timeout 120s python3 scripts/soak-linux.py \
+            --binary target/debug/kea --seconds 30 --interval 1 \
+            --report smoke-artifacts/soak.jsonl
       - name: Package Linux release binary
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
@@ -211,6 +230,8 @@ jobs:
         run: choco install nsis --no-progress -y
       - name: Build Windows current-user installer
         shell: pwsh
+        env:
+          KEA_RUNNER_TYPE: ${{ runner.environment }}
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path dist | Out-Null
@@ -229,6 +250,7 @@ jobs:
           & $makensis "/DVERSION=$version" "/DSOURCE_EXE=$source" "/DLICENSE_FILE=$license" "/DICON_FILE=$icon" "/DOUTFILE=$out" packaging/windows/kea.nsi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path $out)) { throw "installer was not produced" }
+          ./scripts/test-windows-installer.ps1 -Installer $out -Version $version
       - name: Package Windows release binary
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh

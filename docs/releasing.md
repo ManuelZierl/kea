@@ -21,16 +21,30 @@ until the remaining acceptance work is recorded against an exact commit.
 | #43, #45, #47, #49 | Xvfb: History/Frozen cancellation and exact PTY delivery, closed-tab recall, search, composer workflow | Repeat on release desktops |
 | #44 | Linux PowerShell 7.7.1 / PSReadLine 2.4.5: five-iteration example and disposable PTY handler tests | Windows profile, console and native history |
 | #48, #50, #51, #72 | Xvfb drag cancellation, detach and return with the same child PID, reorder geometry, structural undo, selection and copy tests | Real compositor drag, modifier, wrapped selection and IME behavior |
-| #52 | `bash scripts/smoke-draft-recovery.sh`: opt-out, forced termination, two Unicode drafts recovered, zero fixture input | Actual updater restart and platform-specific storage failures |
+| #52 | `bash scripts/smoke-draft-recovery.sh`: opt-out, forced termination, two Unicode drafts recovered, truncated snapshot and unavailable storage, zero fixture input | Actual updater restart, full disk and Windows storage failures |
 | #53 | [Short Linux workload](linux-endurance.md) | 24-hour endurance, SSH/tmux, latency and resource budgets |
-| #54 | Controlled Linux upgrade fixture below | Real packaged install, upgrade and rollback on Windows and Linux |
-| #55 | cargo-audit 0.23.0, RustSec `7cd1422b`: zero vulnerability matches; 16 unmaintained, four unsound and five yanked warnings | Triage warnings, verify notices, complete candidate review and enable private reporting |
+| #54 | Controlled Linux upgrade fixture below; hosted Windows CI checks silent installation, registration, Start menu target, binary and notice hashes, and uninstall | Non-admin desktop launch, packaged upgrade and rollback on Windows and Linux |
+| #55 | cargo-audit 0.23.0, RustSec `e38d1f95`: zero vulnerability matches; 16 unmaintained, two unsound and no yanked warnings | Review final candidate, notices and remaining dependency risks; enable private reporting |
 | #56 | [Compatibility matrix](terminal-compatibility-alpha.md) | Physical Windows and Linux acceptance; macOS experimental |
 | #57 | [Sample-data quickstart](quickstart-demo.md) | Independent first-run observation and fixes |
 
 After sign-off, freeze the candidate, repeat CI and artifact checks, then
 follow the version and tag procedure below. Verify the published download,
 update channel and documentation against the accepted commit.
+
+### Dependency follow-up (2026-12-15)
+
+The lockfile refresh replaced the five yanked packages and updated rustix
+and Tokio to patched versions. Both remaining unsoundness warnings concern
+`git2` through `gpui_util` test support. `cargo tree --locked --target all
+-p kea-app -e normal,build -i git2` showed no production path. Repeat that
+check before tagging and revisit when GPUI supports git2 0.21 or later.
+
+The maintenance warnings are transitive. Review font and SVG parsing
+(`cosmic-text`, `fontdb`, `usvg`), archive and TLS dependencies
+(`zed-async-tar`, `zed-reqwest`), YAML and D-Bus (`serde_yaml`, `zbus`)
+with their parent libraries. The rest concern time utilities, macros and
+platform helpers. No warning is suppressed or accepted as a release exception.
 
 ## First public publication
 

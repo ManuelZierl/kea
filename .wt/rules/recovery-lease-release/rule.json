@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "id": "recovery-lease-release",
+  "title": "Explicitly release the recovery lease",
+  "mode": "enforced",
+  "severity": "error",
+  "execution": "file",
+  "scope": { "include": ["crates/kea-app/src/editor/recovery.rs"], "exclude": [], "require_files": [] },
+  "code": { "file": "check.wt", "language": "wt-rule-1", "capabilities": ["ast.v1"] },
+  "patterns": {},
+  "diagnostics": {
+    "implicit-lease-release": {
+      "kind": "violation",
+      "message": "Closing a recovery descriptor may leave the lease held across restart.",
+      "help": "Explicitly unlock the lease before acknowledging worker shutdown."
+    }
+  },
+  "documentation": { "file": "rule.md" },
+  "tests_file": "tests.json"
+}
