@@ -120,6 +120,38 @@ pub struct Library {
 }
 
 impl Library {
+    /// Make room for a recent submission without deleting named memories.
+    /// Plan the entire eviction before changing the library so an oversized
+    /// addition cannot evict useful entries and then fail anyway.
+    pub(super) fn insert_recent(&mut self, entry: Entry) -> Result<Vec<String>, String> {
+        entry.validate()?;
+        if self.insert(entry.clone()).is_ok() {
+            return Ok(Vec::new());
+        }
+        let mut candidates: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|old| old.name.is_none() && old.id != entry.id)
+            .collect();
+        candidates.sort_by_key(|old| old.submitted_ms);
+        let mut bytes = self.bytes + entry.retained_bytes();
+        let mut count = self.entries.len() + 1;
+        let mut evict = Vec::new();
+        for old in candidates {
+            bytes -= old.retained_bytes();
+            count -= 1;
+            evict.push(old.id.clone());
+            if count <= MAX_ENTRIES && bytes <= MAX_RETAINED_BYTES {
+                for id in &evict {
+                    self.remove(id);
+                }
+                self.insert(entry)?;
+                return Ok(evict);
+            }
+        }
+        Err("Saved memories leave too little room for this submission. Forget entries to retain more.".into())
+    }
+
     pub fn entries(&self) -> &[Entry] {
         &self.entries
     }

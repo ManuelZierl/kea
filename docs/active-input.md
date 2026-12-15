@@ -226,20 +226,22 @@ Linux desktop smoke checks actual click/type interaction and guarded submission.
 Graphical Windows/PSReadLine, macOS, zsh and real remote/TUI provider acceptance
 must be reported separately; compilation is not a substitute for those checks.
 
-## PSReadLine insertion experiment
+## Opt-in PSReadLine native insertion
 
-The isolated receiver prototype in `crates/kea-app/src/shell/native-multiline.ps1`
-is excluded from startup. On Linux with PowerShell 7.7.1 and PSReadLine 2.4.5,
-`python3 scripts/test-psreadline-insertion.py` (requires pexpect and pwsh)
-tested a complete multiline statement in an empty native buffer and refusal
-after typing a character. The test owns a disposable PTY and temporary home.
-The test binding is specific to that environment.
+Set `powershell_native_insertion = true` before starting a local PowerShell
+session. Bracketed paste takes priority. Otherwise whole-draft multiline
+Submit requires PSReadLine 2.2 or newer, an unbound F12, and an explicitly
+ready local prompt with its own session-tokened one-use nonce. Existing
+F12 bindings are not replaced. Without the offer Kea refuses the send.
 
-Kea still requires negotiated bracketed paste for live multiline delivery.
-Before enabling native insertion, bind a single authorized request to the
-terminal, editor, receiver generation and exact payload. A ready report cannot
-establish capability. Keep payloads out of simulated key sequences, clipboard
-and process arguments. Invalidate the request on intervening input or context
-change. A failed or missing acknowledgment must preserve the draft and must
-never trigger a retry. Test Windows PowerShell and PowerShell 7 with user
-profiles and conflicting bindings before enabling the adapter.
+The adapter briefly writes the exact UTF-8 draft (maximum 64 KiB) in a
+per-process temporary directory, then sends F12. The handler deletes the
+request, checks syntax and an empty native buffer, inserts and verifies the
+entire text, and calls AcceptLine once. Only an exact matching return from
+PSReadLine acknowledges delivery. Rejection, a changed draft or missing
+acknowledgement leaves the draft intact. Inspect the terminal before retrying.
+Temporary files are plaintext and a crash can leave a request on disk.
+The five-second request window is not a retry timer.
+
+`python3 scripts/test-psreadline-insertion.py` uses a disposable home and PTY
+with `pexpect` and `pwsh`. Windows console input requires separate validation.

@@ -177,18 +177,21 @@ impl State {
             return Ok(vec![]);
         };
         let (mut loaded, mut warnings) = store.load()?;
+        // History persistence governs new writes, not access to earlier
+        // records. Preserve recent unsaved input even when disk is full.
         for entry in self
             .library
             .entries()
             .iter()
             .filter(|entry| self.ephemeral.contains(&entry.id))
         {
-            if let Err(error) = loaded.insert(entry.clone()) {
+            if let Err(error) = loaded.insert_recent(entry.clone()) {
                 warnings.push(error);
-                break;
             }
         }
         self.library = loaded;
+        let retained: HashSet<_> = self.library.entries().iter().map(|e| &e.id).collect();
+        self.ephemeral.retain(|id| retained.contains(id));
         Ok(warnings)
     }
 
@@ -223,25 +226,18 @@ impl State {
                 if entry.text.starts_with(' ') || entry.text.trim().is_empty() {
                     return None;
                 }
-                if let Err(error) = entry.validate() {
-                    return Some(Reply::Warning(error));
-                }
-                while let Err(error) = self.library.insert(entry.clone()) {
-                    let Some(oldest) = self
-                        .library
-                        .entries()
-                        .iter()
-                        .filter(|old| old.name.is_none() && self.ephemeral.contains(&old.id))
-                        .min_by_key(|old| old.submitted_ms)
-                        .map(|old| old.id.clone())
-                    else {
-                        return Some(Reply::Warning(error));
-                    };
-                    self.library.remove(&oldest);
-                    self.ephemeral.remove(&oldest);
+                let evicted = match self.library.insert_recent(entry.clone()) {
+                    Ok(ids) => ids,
+                    Err(error) => return Some(Reply::Warning(error)),
+                };
+                for id in &evicted {
+                    self.ephemeral.remove(id);
                 }
                 self.ephemeral.insert(entry.id.clone());
                 if self.persist_history {
+                    if !evicted.is_empty() {
+                        return Some(Reply::Warning("Input memory full. Latest input retained for this session only. Forget older records to resume saving.".into()));
+                    }
                     match self
                         .store
                         .as_ref()

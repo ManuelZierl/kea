@@ -172,6 +172,14 @@ impl Session {
         self.displayed_engine_mut().begin_selection(point);
     }
 
+    pub fn add_terminal_selection(&mut self, point: TerminalPoint) -> bool {
+        self.displayed_engine_mut().add_selection_range(point)
+    }
+
+    pub fn terminal_has_secondary_selections(&self) -> bool {
+        self.displayed_engine().has_secondary_selections()
+    }
+
     pub fn begin_terminal_selection_kind(&mut self, point: TerminalPoint, block: bool) {
         self.displayed_engine_mut()
             .begin_selection_kind(point, block);
@@ -237,6 +245,9 @@ impl Session {
         if self.frozen.is_none() {
             let frozen = self.displayed_engine().frozen_grid();
             self.go_live();
+            // Selection moves with the reader. Returning live must not
+            // resurrect a pre-freeze range after Esc cleared the snapshot.
+            self.live.clear_selection();
             self.frozen = Some(frozen);
         }
     }

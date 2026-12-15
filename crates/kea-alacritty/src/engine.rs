@@ -91,6 +91,13 @@ pub struct Engine {
     pub(crate) selection_block: bool,
     pub(crate) selection_explicit: bool,
     pub(crate) selection_invalidated: bool,
+    pub(crate) additional_selections: Vec<StoredSelection>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct StoredSelection {
+    pub head: alacritty_terminal::index::Point,
+    pub range: Option<alacritty_terminal::selection::SelectionRange>,
 }
 
 impl Engine {
@@ -119,6 +126,7 @@ impl Engine {
             selection_block: false,
             selection_explicit: false,
             selection_invalidated: false,
+            additional_selections: Vec::new(),
         }
     }
 
@@ -147,6 +155,7 @@ impl Engine {
         frozen.selection_block = self.selection_block;
         frozen.selection_explicit = self.selection_explicit;
         frozen.selection_invalidated = self.selection_invalidated;
+        frozen.additional_selections = self.additional_selections.clone();
         if !self
             .terminal
             .mode()
@@ -184,6 +193,9 @@ impl Engine {
 
 impl Projection for Engine {
     fn output(&mut self, bytes: &[u8]) {
+        if !bytes.is_empty() && self.has_secondary_selections() {
+            self.invalidate_selection();
+        }
         let had_selection = self.has_selection();
         let old_snapshot = self.selection_snapshot();
         self.parser.advance(&mut self.terminal, bytes);
@@ -191,6 +203,9 @@ impl Projection for Engine {
     }
 
     fn resize(&mut self, size: Size) {
+        if size != self.size && self.has_secondary_selections() {
+            self.invalidate_selection();
+        }
         let had_selection = self.has_selection();
         let snapshot = self.selection_snapshot();
         self.terminal.resize(Geometry(size));

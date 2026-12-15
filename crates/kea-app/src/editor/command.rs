@@ -3,6 +3,7 @@
 use crate::{
     config::settings::{PostSubmitFocus, Settings},
     editor::history::DraftHistory,
+    editor::recovery::{DraftGroup, RecoveryHandle},
     shell::ShellFlavor,
 };
 use gpui::{App, AppContext, Entity, EntityInputHandler, Global, Subscription, Window};
@@ -10,7 +11,11 @@ use gpui_component::{
     highlighter::{LanguageConfig, LanguageRegistry},
     input::InputState,
 };
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HistoryDirection {
@@ -28,6 +33,9 @@ struct DraftRecallGlobal {
     current_editor: Option<Entity<InputState>>,
     submission_candidate: Option<(Entity<InputState>, String)>,
     interceptor: Option<Subscription>,
+    recovery: Option<RecoveryHandle>,
+    recovery_groups: BTreeMap<u64, DraftGroup>,
+    recovered: Option<Vec<DraftGroup>>,
 }
 
 impl Global for DraftRecallGlobal {}
@@ -78,6 +86,92 @@ pub fn forget_tab_history(id: u64, cx: &mut App) {
         recall.current_editor = None;
         recall.submission_candidate = None;
     }
+}
+
+pub fn next_recovery_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+pub fn configure_recovery(
+    handle: Option<RecoveryHandle>,
+    recovered: Option<Vec<DraftGroup>>,
+    cx: &mut App,
+) {
+    let global = cx.default_global::<DraftRecallGlobal>();
+    global.recovery = handle;
+    global.recovered = recovered;
+}
+
+pub fn take_recovered(cx: &mut App) -> Option<Vec<DraftGroup>> {
+    cx.default_global::<DraftRecallGlobal>().recovered.take()
+}
+
+pub fn update_recovery(id: u64, drafts: Vec<(u64, String)>, cx: &mut App) {
+    let global = cx.default_global::<DraftRecallGlobal>();
+    let Some(handle) = global.recovery.clone() else {
+        return;
+    };
+    global.recovery_groups.insert(
+        id,
+        DraftGroup {
+            terminal_id: id,
+            drafts,
+        },
+    );
+    handle.save(global.recovery_groups.values().cloned().collect());
+}
+
+pub fn recovery_enabled(cx: &App) -> bool {
+    cx.try_global::<DraftRecallGlobal>()
+        .and_then(|global| global.recovery.as_ref())
+        .is_some()
+}
+
+pub fn take_recovery_error(cx: &mut App) -> Option<String> {
+    cx.try_global::<DraftRecallGlobal>()
+        .and_then(|global| global.recovery.as_ref())
+        .and_then(RecoveryHandle::take_error)
+}
+
+pub fn remove_recovery(id: u64, cx: &mut App) {
+    let global = cx.default_global::<DraftRecallGlobal>();
+    let Some(handle) = global.recovery.clone() else {
+        return;
+    };
+    global.recovery_groups.remove(&id);
+    handle.save(global.recovery_groups.values().cloned().collect());
+}
+
+/// Clean shutdown deliberately discards unsent recovery. A crash or forced
+/// termination never reaches this path, so the last debounced snapshot remains.
+pub fn finish_recovery(discard: bool, cx: &mut App) -> Result<(), String> {
+    let global = cx.default_global::<DraftRecallGlobal>();
+    let Some(handle) = global.recovery.clone() else {
+        return Ok(());
+    };
+    let result = if discard {
+        handle.discard()
+    } else {
+        handle.flush()
+    };
+    let result = result.map_err(|error| error.to_string());
+    if let Err(error) = &result {
+        return Err(error.clone());
+    }
+    handle.stop();
+    global.recovery = None;
+    if discard {
+        global.recovery_groups.clear();
+    }
+    result
+}
+
+pub fn resume_recovery(cx: &mut App) -> anyhow::Result<()> {
+    let path = crate::history::session_files::session_directory()?.join("draft-recovery");
+    let (handle, _) = RecoveryHandle::start(path)?;
+    cx.default_global::<DraftRecallGlobal>().recovery = Some(handle);
+    Ok(())
 }
 
 pub fn register_languages() {
@@ -260,6 +354,30 @@ pub fn submission_text(
             .submission_candidate = Some((editor.clone(), text.clone()));
     }
     text
+}
+
+/// Return text for the explicit Send selection action. Disjoint selections are
+/// intentionally rejected: concatenating them would turn a visual editing
+/// gesture into an ambiguous command payload.
+pub fn selected_text_for_submission(
+    editor: &Entity<InputState>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<String> {
+    use gpui::Focusable;
+    if !editor.focus_handle(cx).is_focused(window) {
+        return None;
+    }
+    editor.update(cx, |state, _cx| {
+        if state.has_multiple_selections() {
+            return None;
+        }
+        state
+            .selected_texts()
+            .into_iter()
+            .next()
+            .filter(|text| !text.is_empty())
+    })
 }
 
 /// Seed submitted-draft recall with entries persisted by a previous session.

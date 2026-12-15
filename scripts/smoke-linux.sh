@@ -459,6 +459,48 @@ PY
 echo 'Reverse-search recall, undo, cancellation, mouse/keyboard handoff, confirmed Forget and terminal Ctrl-R passthrough passed.'
 cleanup_app
 
+# From History and Frozen, first Submit must leave inspection without writing.
+# Check the raw receiver after cancellation and after each fresh confirmation.
+printf 'check_for_updates = false\ntheme = dark\npost_submit_focus = editor\n' > "$KEA_SETTINGS"
+./target/debug/kea --direct -- python3 scripts/terminal-fixture.py smoke-artifacts/return-submit.bin >smoke-artifacts/return-submit.log 2>&1 & kea_pid=$!
+wait_window smoke-artifacts/return-submit.log
+focus_editor
+xdotool type --clearmodifiers 'history-probe'
+fkey F6
+focus_editor
+key ctrl+Return
+[[ ! -s smoke-artifacts/return-submit.bin ]]
+key Escape ctrl+a ctrl+c
+assert_clipboard history-probe
+[[ ! -s smoke-artifacts/return-submit.bin ]]
+fkey F6
+focus_editor
+key ctrl+Return
+[[ ! -s smoke-artifacts/return-submit.bin ]]
+key Return
+python3 - <<'PY'
+from pathlib import Path
+data = Path('smoke-artifacts/return-submit.bin').read_bytes()
+assert data == b'\x1b[200~history-probe\x1b[201~\r', data
+PY
+xdotool type --clearmodifiers 'frozen-probe'
+xdotool keydown Shift mousemove --window "$window" 35 160 mousedown 1 mousemove --window "$window" 135 160 mouseup 1 keyup Shift
+focus_editor
+key ctrl+Return
+python3 - <<'PY'
+from pathlib import Path
+data = Path('smoke-artifacts/return-submit.bin').read_bytes()
+assert data == b'\x1b[200~history-probe\x1b[201~\r', data
+PY
+key ctrl+Return
+python3 - <<'PY'
+from pathlib import Path
+data = Path('smoke-artifacts/return-submit.bin').read_bytes()
+assert data == b'\x1b[200~history-probe\x1b[201~\r\x1b[200~frozen-probe\x1b[201~\r', data
+PY
+echo 'History and Frozen return, cancellation and exactly-once confirmation passed.'
+cleanup_app
+
 # Capture actual bytes in a raw child before any editor interaction.
 printf 'check_for_updates = false\ntheme = dark\n' > "$KEA_SETTINGS"
 ./target/debug/kea --direct -- python3 scripts/terminal-fixture.py smoke-artifacts/keys.bin >smoke-artifacts/terminal.log 2>&1 & kea_pid=$!
@@ -623,16 +665,42 @@ before = int(os.environ['SELECTION_BEFORE'])
 actual = Path('smoke-artifacts/selection.bin').read_bytes()
 assert actual[before:] == b'q', actual[before:]
 PY
-# With reporting off, Alt drag creates a column selection. Identical fixture
-# rows make equal copied lines distinguish a rectangle from a linear range.
+# Start with an ordinary range. Repeat Shift-click in both directions across
+# the first freeze, then return to the original endpoint without using Alt.
 selection_before=$(wc -c < smoke-artifacts/selection.bin)
 put_clipboard selection-sentinel
-xdotool keydown Alt
+xdotool mousemove --window "$window" 105 160 mousedown 1 mousemove --window "$window" 175 160 mouseup 1
+key ctrl+c
+original=$(clipboard)
+for x in 220 145 45 175; do
+  xdotool keydown Shift mousemove --window "$window" "$x" 160 click 1 keyup Shift
+  key ctrl+c
+  actual=$(clipboard)
+  case "$x" in
+    220) [[ "$actual" == "$original"?* ]] ;;
+    145) [[ -n "$actual" && "$original" == "$actual"?* ]] ;;
+    45) [[ "$actual" == ?*"${original:0:1}" ]] ;;
+    175) [[ "$actual" == "$original" ]] ;;
+  esac
+done
+# Add an earlier range last. Copy order must be spatial, and an empty
+# additional caret must not inject a separator or change the prior selection.
+xdotool keydown Alt mousemove --window "$window" 35 160 mousedown 1 mousemove --window "$window" 65 160 mouseup 1 keyup Alt
+key ctrl+c
+both=$(clipboard)
+[[ "$both" == ?*$'\n'"$original" ]]
+xdotool keydown Alt mousemove --window "$window" 220 160 click 1 keyup Alt
+put_clipboard empty-caret-sentinel
+key ctrl+c
+assert_clipboard "$both"
+# Shift+Alt starts a new rectangle. Identical fixture rows distinguish it
+# from a linear selection or an extension of the last independent caret.
+xdotool keydown Shift keydown Alt
 xdotool mousemove --window "$window" 35 160
 xdotool mousedown 1
 xdotool mousemove --window "$window" 150 180
 xdotool mouseup 1
-xdotool keyup Alt
+xdotool keyup Alt keyup Shift
 key ctrl+c
 export ALT_SELECTION="$(clipboard)"
 python3 - <<'PY'

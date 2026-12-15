@@ -98,12 +98,16 @@ control accessibility require the manual checks in
 
 `kea-core` and `kea-document` remain free of GPUI/editor/OS dependencies. The standalone host uses GPUI Component; a Zed host should use Zed's editor, text services and action system instead. Do not transplant the standalone UI or copy GPL Zed code into Kea's MIT crates.
 
-The standalone composer is single-caret: the vendored input owns one selection
-range and has no alt-drag multicursor/column editing. Zed-style multicursor
-parity is explicitly a Zed-host property (it arrives with Zed's editor), not a
-standalone feature; implementing a second editor engine in Kea is out of scope.
-Terminal Alt-drag block selection is a separate, implemented terminal-surface
-feature (see terminal-text-selection.md), not composer multicursor.
+The standalone composer supports additive Alt-click/drag ranges in the vendored
+input. Plain and Shift gestures continue to own the primary range; Alt adds a
+range without discarding existing ranges. Copy merges overlaps and writes
+nonempty ranges in document order with newline separators; empty carets add
+nothing. Shift+Alt-drag selects logical columns on up to 128 lines. Typing,
+cut, paste and deletion apply as a single undoable replacement. A platform
+IME preedit ends additive selection and owns its single marked range; secondary
+text is left intact. Single-line and masked fields do not enable multi-edit.
+**Send selected text** requires one range. Submit always uses the entire draft.
+See [terminal selection](terminal-text-selection.md) for child mouse ownership.
 
 ## Composer draft tabs and guarded interrupts
 

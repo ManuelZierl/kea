@@ -243,9 +243,9 @@ impl Render for KeaView {
                 Button::new("select-terminal-text")
                     .icon(IconName::ALargeSmall)
                     .tooltip(if terminal_local_active {
-                        "Stop selecting terminal text"
+                        "Stop selecting · Shift extends · Alt or Ctrl adds · Shift+Alt selects columns"
                     } else {
-                        "Select terminal text locally"
+                        "Select locally · Shift extends · Alt or Ctrl adds · Shift+Alt selects columns"
                     })
                     .ghost()
                     .small()
@@ -1237,13 +1237,36 @@ fn paint_screen(
             ));
         }
     }
+    let accent = cx.theme().warning;
+    for &(row, column) in &screen.secondary_carets {
+        let origin =
+            bounds.origin + point(px(column as f32 * cell_width), px(row as f32 * line_height));
+        if origin.x < bounds.right() && origin.y < bounds.bottom() {
+            window.paint_quad(fill(
+                Bounds::new(origin, size(px(1.), metrics.line_height)),
+                accent.opacity(0.65),
+            ));
+        }
+    }
+    if let Some((row, column)) = screen.local_anchor {
+        let origin = bounds.origin
+            + point(
+                px(column as f32 * cell_width),
+                px((row + 1) as f32 * line_height - 5.),
+            );
+        if origin.x < bounds.right() && origin.y < bounds.bottom() {
+            window.paint_quad(
+                fill(Bounds::new(origin, size(px(5.), px(5.))), accent).corner_radii(px(2.5)),
+            );
+        }
+    }
     if let Some((row, column)) = screen.local_caret {
         let origin =
             bounds.origin + point(px(column as f32 * cell_width), px(row as f32 * line_height));
         if origin.x < bounds.right() && origin.y < bounds.bottom() {
             window.paint_quad(fill(
                 Bounds::new(origin, size(px(2.), metrics.line_height)),
-                rgb(0xffc857),
+                accent,
             ));
         }
     }

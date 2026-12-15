@@ -236,7 +236,7 @@ clipboard-manager ownership after application exit varies by desktop.
    scrolling. Release over chrome and outside the window, then return the
    pointer. Check that scrolling stops, with no stuck drag or child clicks.
    Also switch tabs, lose window focus and resize during a held drag; these
-   cancel it. Repeat with Alt block selection and Shift-local selection while
+   cancel it. Repeat with Shift+Alt block selection and Shift-local selection while
    mouse reporting is on. Alternate-screen TUIs with no retained scrollback
    cannot locally scroll into off-screen application data.
 6. Use Oldest and page-up/page-down in the terminal header on a long traceback.
@@ -252,9 +252,10 @@ clipboard-manager ownership after application exit varies by desktop.
    application, and repeat. The child should receive the complete gesture.
 3. With that override disabled, use Select text. Local selection must still be
    possible without Shift. Restore the default setting afterward.
-4. When mouse reporting is off, Alt-drag over a small text table. Copy should
-   contain a rectangle, not a linear span of whole intervening lines. During
-   mouse reporting use Shift+Alt-drag, or explicit Select text then Alt-drag.
+4. With reporting off or explicit Select text, select a later word first,
+   Alt-drag an earlier word and copy. Expect the earlier word first and a
+   newline between words. Add a caret and repeat; the clipboard must match.
+   Shift+Alt-drag a rectangle and check only those columns are copied.
 5. Check ordinary wheel scrolling versus Shift+wheel. The latter is Kea's local
    scrollback override regardless of the Shift-drag setting. Test your trackpad's
    fractional scrolling and direction as well as a wheel if available.

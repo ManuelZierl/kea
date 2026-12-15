@@ -28,6 +28,47 @@ fn terminal_selection_uses_viewport_coordinates_and_copies_only_selection() {
 }
 
 #[test]
+fn additive_ranges_copy_in_grid_order_and_extend_only_the_active_head() {
+    let mut engine = Engine::new(Size::new(12, 2).unwrap(), false);
+    engine.output(b"abcdefghijkl");
+    let at = |column| TerminalPoint { row: 0, column };
+    engine.begin_selection(at(5));
+    engine.update_selection(at(4));
+
+    assert!(engine.add_selection_range(at(0)));
+    assert!(engine.has_secondary_selections());
+    assert_eq!(engine.selection_text().as_deref(), Some("ef"));
+    engine.update_selection(at(1));
+
+    assert_eq!(engine.selection_text().as_deref(), Some("ab\nef"));
+    let screen = engine.screen();
+    assert_eq!(screen.local_anchor, Some((0, 0)));
+    assert_eq!(screen.secondary_carets, vec![(0, 4)]);
+    engine.move_selection(SelectionMotion::Right, true);
+    assert_eq!(engine.selection_text().as_deref(), Some("abc\nef"));
+    engine.extend_selection(at(3));
+    assert_eq!(engine.selection_text().as_deref(), Some("abcdef"));
+    engine.extend_selection(at(6));
+    assert_eq!(engine.selection_text().as_deref(), Some("abcdefg"));
+    engine.output(b"\rnew");
+    assert!(engine.selection_invalidated());
+    assert_eq!(engine.selection_text(), None);
+}
+
+#[test]
+fn additive_ranges_have_a_bounded_lifecycle() {
+    let mut engine = Engine::new(Size::new(4, 1).unwrap(), false);
+    engine.output(b"abcd");
+    for column in 0..64 {
+        assert!(engine.add_selection_range(TerminalPoint { row: 0, column }));
+    }
+    assert!(!engine.add_selection_range(TerminalPoint { row: 0, column: 0 }));
+    engine.clear_selection();
+    assert!(!engine.has_secondary_selections());
+    assert!(!engine.has_selection());
+}
+
+#[test]
 fn terminal_selection_works_in_a_mouse_reporting_alternate_screen() {
     let mut engine = Engine::new(Size::new(16, 3).unwrap(), false);
     engine.output(b"\x1b[?1049h\x1b[H\x1b[?1000hOpenCode output");

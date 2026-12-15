@@ -67,6 +67,20 @@ semantic and configurable in Settings (`new_terminal`, `close_terminal`,
 `move_terminal_right`). While a live child owns focus, these keys remain
 child input. Use the existing Ctrl/Cmd+L escape first, or the visible buttons.
 
+Use **New window** in the title bar to move the active terminal and its drafts
+into a separate window. **Move to window N** moves it to an existing window.
+Both preserve the live process. Pending confirmations, completion and pointer
+gestures are cancelled during the handoff. `scripts/smoke-tabs.sh` exercises
+both actions under X11. Within a strip, drag near either edge to scroll; Escape
+cancels. Dragging a terminal beyond the source window creates a new window
+when the backend delivers the outside release. Drop on another window's
+strip to merge. Global window positions and pointer capture depend on the
+compositor; use the title-bar actions when unavailable. The extended X11
+fixture uses `KEA_TEST_WINDOW_DRAG=1 bash scripts/smoke-tabs.sh` on a
+2300×900 display. Composer tabs stay inside their own strip.
+Window moves preserve the globally shared submitted-history and draft-recovery
+services; recovery records continue to use the stable terminal ID.
+
 Closing a running terminal, nonempty draft or unsaved recording requires
 confirmation. Closing the window confirms all affected terminals. A tab close
 drops only its owned session and stops its pump; other sessions keep running.

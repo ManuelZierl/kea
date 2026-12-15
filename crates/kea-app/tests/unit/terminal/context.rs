@@ -1,6 +1,38 @@
 use super::*;
 
 #[test]
+fn native_insertion_requires_a_live_local_prompt_and_matching_reply_epoch() {
+    let session = kea_core::MarkerToken::from_bytes([3; 16]);
+    let nonce = "a".repeat(32);
+    let marker = |body: &str| format!("\x1b]779;kea;{};{body}\x07", session.as_str());
+    let ready = marker("input;1;local;powershell;ready");
+    let offer = marker(&format!("native;1;local;ready;{nonce}"));
+    let ack = marker(&format!("native;1;local;accepted;{nonce}"));
+    let mut context = InputContext::default();
+    context.ingest(format!("{ready}{offer}").as_bytes());
+    assert!(context.native_nonce().is_none(), "replay");
+    context.set_auth(MarkerAuth::Live {
+        session,
+        remote: None,
+    });
+    context.invalidate();
+    context.ingest(offer.as_bytes());
+    assert!(context.native_nonce().is_none(), "offer alone");
+    for byte in format!("{ready}{offer}").bytes() {
+        context.ingest(&[byte]);
+    }
+    assert_eq!(context.native_nonce(), Some(nonce.as_str()));
+    context.invalidate();
+    assert!(context.native_nonce().is_none());
+    let epoch = context.generation();
+    context.ingest(format!("{ack}{ready}").as_bytes());
+    assert_eq!(context.take_native_reply(epoch, &nonce), Some(true));
+    assert_eq!(context.take_native_reply(epoch, &nonce), None);
+    context.ingest(ack.as_bytes());
+    assert_eq!(context.take_native_reply(epoch, &nonce), None);
+}
+
+#[test]
 fn local_remote_and_apps_use_the_same_protocol() {
     for (id, kind, expected) in [
         ("local", "posix", ReceiverKind::Posix),

@@ -252,6 +252,63 @@ mod linux {
     }
 
     #[test]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn controlled_upgrade_verifies_replaces_and_restarts_in_a_disposable_install() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let target = script(dir, "kea", "echo old");
+        check_linux_install_target(&target).unwrap();
+        let fixture = br#"#!/bin/sh
+if [ "$1" = --help ]; then exit 0; fi
+printf '0.1.0' > "${0%/*}/started"
+"#;
+        let payload = std::fs::read(archive(dir, &[Entry::File("kea", fixture)])).unwrap();
+        let mut release = linux_release("v0.1.0");
+        release.prerelease = false;
+        let asset = release
+            .assets
+            .iter_mut()
+            .find(|asset| asset.name.ends_with(".tar.gz"))
+            .unwrap();
+        asset.digest = Some(format!("sha256:{:x}", Sha256::digest(&payload)));
+        asset.size = payload.len() as u64;
+        let update = select_update(
+            &Version::parse("0.0.1-alpha.4").unwrap(),
+            &[release],
+            Platform::Linux,
+        )
+        .unwrap();
+        let staging = dir.join("downloads");
+        let old = std::fs::read(&target).unwrap();
+        assert!(
+            stage_download(&payload[..payload.len() / 2], &update, ".tar.gz", &staging).is_err()
+        );
+        assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
+        let file = stage_download(&payload[..], &update, ".tar.gz", &staging).unwrap();
+        let staged = stage_linux_binary(file, update.version, &target).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), old);
+        assert!(!dir.join("started").exists());
+        assert!(matches!(
+            verify_staged_in_background(staged.clone()).recv_timeout(Duration::from_secs(5)),
+            Ok(WorkerResult::Verified(Ok(())))
+        ));
+        assert!(matches!(
+            launch_staged_update(&staged).unwrap(),
+            Applied::Restarting
+        ));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::fs::read_to_string(dir.join("started")).ok().as_deref() != Some("0.1.0") {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "replacement did not start"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(std::fs::read(target).unwrap(), fixture);
+        assert!(!staged.staged_path.exists());
+    }
+
+    #[test]
     fn extracts_only_the_root_kea_file_as_an_executable() {
         let root = tempfile::tempdir().unwrap();
         let install = tempfile::tempdir().unwrap();

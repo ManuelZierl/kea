@@ -146,7 +146,11 @@ and explicitly known directory context. No replay-core dependencies change.
 
 Retention is limited per loaded library to 5,000 records and 16 MiB of accounted
 text/metadata, with a 64 KiB per-input limit. Search returns at most 80 matches and
-accepts at most 512 query characters. The UI pages six rows. Exhaustion is surfaced
+accepts at most 512 query characters. The UI pages six rows. New submissions
+displace the oldest ordinary history in memory, never named memories. When
+that happens, the new submission stays session-only and a warning explains
+how to make room on disk. Existing files are not automatically deleted.
+Exhaustion is surfaced
 instead of dropping old user-saved definitions silently. Concurrent instances use
 independent per-record files and refresh on opening the popup; they do not replace
 one shared snapshot. Simultaneous writes may temporarily exceed a per-library

@@ -6,6 +6,7 @@ use kea_alacritty::{SelectionMotion, TerminalPoint};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MouseOwner {
     LocalSimple,
+    LocalAdd,
     LocalBlock,
     Forward,
 }
@@ -14,17 +15,10 @@ pub fn frozen_drag(control: bool, shift: bool) -> bool {
     control && shift
 }
 
-pub fn local_shift_drag_freezes(shift: bool, owner: MouseOwner) -> bool {
-    shift && owner != MouseOwner::Forward
-}
-
-pub fn preserves_shift_selection(
-    shift: bool,
-    control: bool,
-    explicit: bool,
-    selected: bool,
-) -> bool {
-    shift && (explicit || selected) && !(control && shift)
+impl MouseOwner {
+    pub fn freezes(self, shift: bool) -> bool {
+        self == Self::LocalAdd || (shift && self != Self::Forward)
+    }
 }
 
 pub fn mouse_owner(
@@ -33,20 +27,20 @@ pub fn mouse_owner(
     explicit: bool,
     shift: bool,
     alt: bool,
+    control: bool,
 ) -> MouseOwner {
-    if explicit || !reporting || (shift_local && shift) {
-        if alt && (explicit || shift || !reporting) {
-            MouseOwner::LocalBlock
-        } else {
-            MouseOwner::LocalSimple
-        }
-    } else {
-        MouseOwner::Forward
+    if reporting && !explicit && !(shift && (shift_local || control)) {
+        return MouseOwner::Forward;
+    }
+    match (shift, alt, control) {
+        (true, true, _) => MouseOwner::LocalBlock,
+        (false, true, _) | (false, _, true) => MouseOwner::LocalAdd,
+        _ => MouseOwner::LocalSimple,
     }
 }
 
 pub fn hover_is_local(reporting: bool, shift_local: bool, explicit: bool, shift: bool) -> bool {
-    mouse_owner(reporting, shift_local, explicit, shift, false) != MouseOwner::Forward
+    mouse_owner(reporting, shift_local, explicit, shift, false, false) != MouseOwner::Forward
 }
 
 /// Lines per 50 ms tick for a local drag in the first/last visual row.
@@ -75,29 +69,23 @@ pub fn edge_scroll_lines(owner: MouseOwner, y: f32, height: f32, line_height: f3
 pub struct Gesture {
     pub start: TerminalPoint,
     pub owner: MouseOwner,
-    pub explicit: bool,
     pub shift_extend: bool,
-    pub potential_block: bool,
     pub moved: bool,
-    pub preserve_click: bool,
 }
 
 impl Gesture {
     pub fn new(
         start: TerminalPoint,
         owner: MouseOwner,
-        explicit: bool,
         shift: bool,
-        had_selection: bool,
+        control: bool,
+        has_anchor: bool,
     ) -> Self {
         Self {
             start,
             owner,
-            explicit,
-            shift_extend: shift && (explicit || had_selection),
-            potential_block: owner == MouseOwner::LocalBlock,
+            shift_extend: owner == MouseOwner::LocalSimple && shift && !control && has_anchor,
             moved: false,
-            preserve_click: shift && had_selection,
         }
     }
 
@@ -107,10 +95,6 @@ impl Gesture {
         }
         self.moved = true;
         true
-    }
-
-    pub fn block_on_first_move(&self) -> bool {
-        self.potential_block && self.moved
     }
 }
 

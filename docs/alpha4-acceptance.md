@@ -343,6 +343,13 @@ labels or synthetic Unicode paste.
 | Accessibility | | NOT RUN | |
 | Sustained everyday workflow | | NOT RUN | |
 
+The controlled updater regression gate is available as
+`scripts/validate-local-updater.sh`. Its PASS covers production-side
+provenance, digest, archive, staging and restart-boundary checks without
+network access or installation. It does not change the desktop rows above:
+Windows install/update and Linux in-place replacement remain BLOCKED/NOT RUN
+until an eligible candidate and real user-owned desktop are tested.
+
 After sign-off, use [the release procedure](releasing.md#tag-and-publish): promote
 the tested candidate to `main`, date the changelog, verify hosted CI, and only then
 create the matching `v0.0.1-alpha.4` tag. No publication is authorized by this record.

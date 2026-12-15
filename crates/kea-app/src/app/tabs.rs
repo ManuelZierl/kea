@@ -10,7 +10,9 @@ use kea_app::{
     tabs::{TabId, Tabs, MAX_TERMINALS},
     tmux::{self, TmuxHost, TmuxSession},
 };
+use std::rc::Rc;
 use std::{
+    cell::RefCell,
     sync::mpsc::{self, Sender},
     time::Duration,
 };
@@ -71,9 +73,14 @@ pub(super) struct KeaRoot {
     focus: FocusHandle,
     scroll: ScrollHandle,
     preview: Option<TabPreview>,
+    dragged_tab: Option<WeakEntity<DraggedTab>>,
     pub(super) notice: Option<String>,
     pub(super) update_notice: Option<String>,
     pub(super) close_allowed: bool,
+    close_when_empty: bool,
+    settings_generation: u64,
+    window_handle: AnyWindowHandle,
+    _activation: Subscription,
     held_keys: Option<HeldWorkflowKeys>,
     pub(super) update_available: Option<update::UpdateInfo>,
     pub(super) update_staged: Option<update::StagedUpdate>,
@@ -95,19 +102,14 @@ pub(super) struct KeaRoot {
     _tmux_host_events: Subscription,
 }
 
-struct TabPreview {
-    from: usize,
-    to: usize,
-    width: f32,
-    offsets: Vec<f32>,
-    updated: std::time::Instant,
-}
+use super::tab_preview::TabPreview;
 
 #[derive(Clone)]
 struct DraggedTab {
     order: Vec<TabId>,
     id: TabId,
     label: String,
+    source: WeakEntity<KeaRoot>,
 }
 impl Render for DraggedTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -119,16 +121,59 @@ impl Render for DraggedTab {
     }
 }
 
+#[derive(Default)]
+struct WindowRegistry {
+    roots: Vec<WeakEntity<KeaRoot>>,
+}
+
+impl Global for WindowRegistry {}
+
+#[derive(Default)]
+struct SharedWorkspaceSettings {
+    snapshot: Option<(Settings, settings_window::SettingsChange)>,
+    generation: u64,
+}
+
+impl Global for SharedWorkspaceSettings {}
+
 impl KeaRoot {
-    pub(super) fn new(view: Entity<KeaView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let keymap = view.read(cx).keymap.clone();
-        let settings = view.read(cx).settings.clone();
-        let initial_focus = if view.read(cx).focus.is_focused(window) {
-            InitialFocus::Terminal
-        } else {
-            InitialFocus::Editor
-        };
-        let check_for_updates = settings.check_for_updates;
+    pub(super) fn register(entity: &Entity<Self>, cx: &mut App) {
+        let registry = cx.default_global::<WindowRegistry>();
+        registry.roots.retain(|root| root.upgrade().is_some());
+        if !registry
+            .roots
+            .iter()
+            .any(|root| root.entity_id() == entity.entity_id())
+        {
+            registry.roots.push(entity.downgrade());
+        }
+        let initial_settings = entity.read(cx).settings.clone();
+        let shared = cx.default_global::<SharedWorkspaceSettings>();
+        if shared.snapshot.is_none() {
+            shared.snapshot = Some((
+                initial_settings.clone(),
+                settings_window::SettingsChange::Appearance(initial_settings.appearance),
+            ));
+        }
+    }
+
+    fn other_windows(&self, current: EntityId, cx: &App) -> Vec<(Entity<KeaRoot>, usize)> {
+        cx.try_global::<WindowRegistry>()
+            .into_iter()
+            .flat_map(|registry| registry.roots.iter())
+            .filter_map(|root| root.upgrade())
+            .filter(|root| root.entity_id() != current)
+            .enumerate()
+            .map(|(index, root)| (root, index + 1))
+            .collect()
+    }
+
+    fn base(
+        keymap: Keymap,
+        settings: Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let update_poll = cx.spawn_in(window, async move |this, cx| loop {
             Timer::after(std::time::Duration::from_millis(250)).await;
             let disconnected = cx
@@ -189,16 +234,32 @@ impl KeaRoot {
                     this.connect_tmux_ssh(window, cx);
                 }
             });
-        let mut root = Self {
+        Self {
             tabs: Tabs::default(),
             keymap,
             settings,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             preview: None,
+            dragged_tab: None,
             notice: None,
             update_notice: None,
             close_allowed: false,
+            close_when_empty: false,
+            settings_generation: 0,
+            window_handle: window.window_handle(),
+            _activation: cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    if let Some(id) = this.tabs.active_id() {
+                        command_editor::activate_tab_history(id.0, cx);
+                        if let Some(tab) = this.tabs.get(id) {
+                            let editor = tab.view.read(cx).editor.clone();
+                            command_editor::activate_section(&editor, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            }),
             held_keys: None,
             update_available: None,
             update_staged: None,
@@ -218,7 +279,18 @@ impl KeaRoot {
             tmux_host_input,
             tmux_show_ssh: false,
             _tmux_host_events: tmux_host_events,
+        }
+    }
+
+    pub(super) fn new(view: Entity<KeaView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let keymap = view.read(cx).keymap.clone();
+        let settings = view.read(cx).settings.clone();
+        let initial_focus = if view.read(cx).focus.is_focused(window) {
+            InitialFocus::Terminal
+        } else {
+            InitialFocus::Editor
         };
+        let mut root = Self::base(keymap, settings, window, cx);
         let title = terminal_title(view.read(cx).shell, view.read(cx).session.is_running());
         root.attach(
             view,
@@ -228,8 +300,33 @@ impl KeaRoot {
             window,
             cx,
         );
-        if check_for_updates {
+        if root.settings.check_for_updates {
             root.begin_update_check(false, cx);
+        }
+        root
+    }
+
+    fn from_tab(
+        id: TabId,
+        mut tab: TerminalTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let keymap = tab.view.read(cx).keymap.clone();
+        let settings = tab.view.read(cx).settings.clone();
+        let mut root = Self::base(keymap, settings, window, cx);
+        (tab._events, tab._changes) = Self::observe_tab(id, &tab.view, window, cx);
+        assert!(
+            root.tabs.insert_existing(id, tab, 0).is_ok(),
+            "new window starts with an empty tab strip"
+        );
+        if let Some(tab) = root.tabs.active() {
+            tab.view.update(cx, |view, cx| {
+                view.visible = true;
+                view.terminal_bounds = None;
+                view.rebind_window(window, cx);
+                cx.notify();
+            });
         }
         root
     }
@@ -244,8 +341,30 @@ impl KeaRoot {
         cx: &mut Context<Self>,
     ) {
         let id = self.tabs.next_id();
+        let (events, changes) = Self::observe_tab(id, &view, window, cx);
+        let tab = TerminalTab {
+            view,
+            title,
+            backing,
+            last_focus,
+            _events: events,
+            _changes: changes,
+        };
+        assert!(
+            self.tabs.insert(tab).is_ok(),
+            "terminal capacity checked before spawning"
+        );
+        self.reveal_active();
+    }
+
+    fn observe_tab(
+        id: TabId,
+        view: &Entity<KeaView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Subscription, Subscription) {
         let events = cx.subscribe_in(
-            &view,
+            view,
             window,
             move |this, _, event, window, cx| match event {
                 WorkspaceEvent::Action(action) if this.tabs.active_id() == Some(id) => {
@@ -258,6 +377,10 @@ impl KeaRoot {
                 }
                 WorkspaceEvent::SettingsChanged(settings, change) => {
                     this.settings = settings.clone();
+                    let shared = cx.default_global::<SharedWorkspaceSettings>();
+                    shared.snapshot = Some((settings.clone(), *change));
+                    shared.generation = shared.generation.wrapping_add(1);
+                    this.settings_generation = shared.generation;
                     let others: Vec<_> = this
                         .tabs
                         .iter()
@@ -274,21 +397,293 @@ impl KeaRoot {
                 _ => {}
             },
         );
-        // Keep this subscription with the tab so closing releases the context.
-        let changes = cx.observe(&view, |_, _, cx| cx.notify());
-        let tab = TerminalTab {
-            view,
-            title,
-            backing,
-            last_focus,
-            _events: events,
-            _changes: changes,
+        (events, cx.observe(view, |_, _, cx| cx.notify()))
+    }
+
+    fn at_terminal_limit(&self, cx: &Context<Self>) -> bool {
+        self.tabs.len()
+            + self
+                .other_windows(cx.entity().entity_id(), cx)
+                .iter()
+                .map(|(root, _)| root.read(cx).tabs.len())
+                .sum::<usize>()
+            >= MAX_TERMINALS
+    }
+
+    fn sync_shared_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let snapshot = cx
+            .try_global::<SharedWorkspaceSettings>()
+            .and_then(|shared| {
+                (shared.generation > self.settings_generation)
+                    .then(|| shared.snapshot.clone())
+                    .flatten()
+                    .map(|(settings, change)| (settings, change, shared.generation))
+            });
+        let Some((settings, change, generation)) = snapshot else {
+            return;
         };
-        assert!(
-            self.tabs.insert(tab).is_ok(),
-            "terminal capacity checked before spawning"
-        );
-        self.reveal_active();
+        self.settings = settings.clone();
+        self.settings_generation = generation;
+        let views: Vec<_> = self.tabs.iter().map(|(_, tab)| tab.view.clone()).collect();
+        for view in views {
+            view.update(cx, |view, cx| {
+                view.apply_shared_settings(settings.clone(), change, window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    fn take_tab(&mut self, id: TabId, cx: &mut Context<Self>) -> Option<TerminalTab> {
+        let tab = self.tabs.remove(id)?;
+        tab.view.update(cx, |view, cx| {
+            view.visible = false;
+            view.cancel_workflow();
+            view.scroll_capture = None;
+            view.composer_enter_down = false;
+            view.pending_insertion = None;
+            view.pending_run = None;
+            view.dismiss_completion();
+            view.terminal_gesture = None;
+            view.terminal_gesture_bounds = None;
+            view.terminal_selection_scroll_at = None;
+            cx.notify();
+        });
+        if let Some(active) = self.tabs.active() {
+            active.view.update(cx, |view, cx| {
+                view.visible = true;
+                view.terminal_bounds = None;
+                cx.notify();
+            });
+        }
+        if self.tabs.is_empty() {
+            self.close_when_empty = true;
+        }
+        cx.notify();
+        Some(tab)
+    }
+
+    fn accept_tab(
+        &mut self,
+        id: TabId,
+        mut tab: TerminalTab,
+        slot: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), TerminalTab> {
+        if self.tabs.is_full() || slot > self.tabs.len() || self.tabs.get(id).is_some() {
+            return Err(tab);
+        }
+        if self.tabs.active_id().is_some() {
+            self.suspend_active(window, cx);
+        }
+        (tab._events, tab._changes) = Self::observe_tab(id, &tab.view, window, cx);
+        self.tabs.insert_existing(id, tab, slot)?;
+        self.close_when_empty = false;
+        command_editor::activate_tab_history(id.0, cx);
+        if let Some(tab) = self.tabs.get(id) {
+            tab.view.update(cx, |view, cx| {
+                view.visible = true;
+                view.terminal_bounds = None;
+                view.rebind_window(window, cx);
+                cx.notify();
+            });
+        }
+        self.focus_selected(window, cx);
+        Ok(())
+    }
+
+    fn receive_from_window_now(
+        &mut self,
+        source: WeakEntity<KeaRoot>,
+        id: TabId,
+        slot: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.tabs.is_full() || self.tabs.get(id).is_some() || window.has_active_dialog(cx) {
+            return false;
+        }
+        let Some(tab) = source
+            .update(cx, |source, cx| source.take_tab(id, cx))
+            .ok()
+            .flatten()
+        else {
+            return false;
+        };
+        match self.accept_tab(id, tab, slot.min(self.tabs.len()), window, cx) {
+            Ok(()) => true,
+            Err(tab) => {
+                let _ = source.update(cx, |source, cx| {
+                    if source.tabs.insert_existing(id, tab, 0).is_ok() {
+                        if let Some(tab) = source.tabs.get(id) {
+                            tab.view.update(cx, |view, cx| {
+                                view.visible = true;
+                                cx.notify();
+                            });
+                        }
+                        cx.notify();
+                    }
+                });
+                false
+            }
+        }
+    }
+
+    fn schedule_receive_from_window(
+        &mut self,
+        source: WeakEntity<KeaRoot>,
+        id: TabId,
+        slot: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let target = cx.entity().downgrade();
+        let handle = self.window_handle;
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, move |_, window, cx| {
+                let _ = target.update(cx, |target, cx| {
+                    target.receive_from_window_now(source, id, slot, window, cx);
+                });
+            });
+        });
+    }
+
+    fn move_to_existing_window(&mut self, target: Entity<KeaRoot>, cx: &mut Context<Self>) {
+        let Some(id) = self.tabs.active_id() else {
+            return;
+        };
+        let source = cx.entity().downgrade();
+        target.update(cx, |target, cx| {
+            target.schedule_receive_from_window(source, id, target.tabs.len(), cx);
+        });
+        self.notice = None;
+        cx.notify();
+    }
+
+    fn move_to_new_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.tabs.active_id() else {
+            return;
+        };
+        self.detach_tab(id, window, cx);
+    }
+
+    fn detach_tab(&mut self, id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(slot) = self.tabs.iter().position(|(key, _)| key == id) else {
+            return;
+        };
+        if self.tabs.active_id() == Some(id) {
+            self.suspend_active(window, cx);
+        }
+        let Some(tab) = self.take_tab(id, cx) else {
+            return;
+        };
+        let settings = self.settings.clone();
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(1050.), px(780.)),
+                cx,
+            ))),
+            window_min_size: Some(size(px(760.), px(500.))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Kea".into()),
+                ..TitleBar::title_bar_options()
+            }),
+            window_decorations: cfg!(target_os = "linux").then_some(WindowDecorations::Client),
+            app_id: Some("kea".into()),
+            ..Default::default()
+        };
+        let pending = Rc::new(RefCell::new(Some(tab)));
+        let pending_for_window = pending.clone();
+        if let Err(error) = cx.open_window(options, move |window, cx| {
+            rendering::apply_appearance(&settings, window, cx);
+            let tab = pending_for_window
+                .borrow_mut()
+                .take()
+                .expect("window callback runs at most once");
+            let app = cx.new(|cx| KeaRoot::from_tab(id, tab, window, cx));
+            KeaRoot::register(&app, cx);
+            app.update(cx, |root, cx| root.focus_selected(window, cx));
+            let weak = app.downgrade();
+            window.on_window_should_close(cx, move |window, cx| {
+                weak.update(cx, |root, cx| root.should_close(window, cx))
+                    .unwrap_or(true)
+            });
+            cx.new(|cx| Root::new(app, window, cx))
+        }) {
+            let tab = pending
+                .borrow_mut()
+                .take()
+                .expect("failed window retains the tab");
+            let _ = self.accept_tab(id, tab, slot, window, cx);
+            self.notice = Some(format!("Could not create window: {error:#}"));
+        } else {
+            self.focus_selected(window, cx);
+        }
+    }
+
+    // On pointer-grabbing backends a release outside the window still comes
+    // to the source. Only a live terminal drag may detach, never a draft drag.
+    fn outside_release(
+        &mut self,
+        event: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.dragged_tab.take().and_then(|weak| weak.upgrade()) else {
+            return;
+        };
+        let drag = drag.read(cx).clone();
+        if !cx.has_active_drag()
+            || !window.is_window_active()
+            || window.has_active_dialog(cx)
+            || !self.tabs.iter().map(|(id, _)| id).eq(drag.order)
+            || Bounds::new(Point::default(), window.viewport_size()).contains(&event.position)
+        {
+            return;
+        }
+        let point = window.bounds().origin + event.position;
+        let mut destination = None;
+        for (root, _) in self.other_windows(cx.entity().entity_id(), cx) {
+            let handle = root.read(cx).window_handle;
+            let Ok(bounds) = handle.update(cx, |_, other, _| other.bounds()) else {
+                return;
+            };
+            if !bounds.contains(&point) {
+                continue;
+            }
+            let target = root.read(cx);
+            let local = point - bounds.origin;
+            let strip = target.scroll.bounds();
+            if destination.is_some() || !strip.contains(&local) {
+                return;
+            }
+            let Some(widths) = (0..target.tabs.len())
+                .map(|i| {
+                    target
+                        .scroll
+                        .bounds_for_item(i)
+                        .map(|b| f32::from(b.size.width))
+                })
+                .collect::<Option<Vec<_>>>()
+            else {
+                return;
+            };
+            let x = f32::from(local.x - strip.left() - target.scroll.offset().x);
+            let Some(slot) = kea_app::tabs::drag_slot_external(&widths, x) else {
+                return;
+            };
+            destination = Some((root, slot));
+        }
+        cx.stop_active_drag(window);
+        cx.stop_propagation();
+        self.preview = None;
+        if let Some((root, slot)) = destination {
+            root.update(cx, |root, cx| {
+                root.schedule_receive_from_window(drag.source, drag.id, slot, cx)
+            });
+        } else {
+            self.detach_tab(drag.id, window, cx);
+        }
     }
 
     fn move_draft(
@@ -418,7 +813,7 @@ impl KeaRoot {
         if window.has_active_dialog(cx) {
             return;
         }
-        if self.tabs.is_full() {
+        if self.at_terminal_limit(cx) {
             self.notice = Some(format!(
                 "At most {MAX_TERMINALS} terminals can be open. Close one before opening another."
             ));
@@ -432,7 +827,12 @@ impl KeaRoot {
             shell,
             token,
             bootstrap,
-        } = match startup::spawn_terminal(Vec::new(), None) {
+            native_insertion,
+        } = match startup::spawn_terminal(
+            Vec::new(),
+            None,
+            self.settings.powershell_native_insertion,
+        ) {
             Ok(value) => value,
             Err(error) => {
                 self.notice = Some(format!("Could not open terminal: {error:#}"));
@@ -462,8 +862,10 @@ impl KeaRoot {
             );
             view.set_marker_auth(kea_app::shell::token::live_auth(token));
             view.bootstrap_file = bootstrap;
+            view.native_insertion = native_insertion;
             view
         });
+        view.update(cx, |view, cx| view.save_recovery(cx));
         let label = terminal_title(shell, true);
         self.attach(
             view,
@@ -639,7 +1041,7 @@ impl KeaRoot {
         {
             return;
         }
-        if self.tabs.is_full() {
+        if self.at_terminal_limit(cx) {
             self.tmux_notice = Some(format!(
                 "At most {MAX_TERMINALS} terminals can be open. Close one before attaching tmux."
             ));
@@ -662,7 +1064,9 @@ impl KeaRoot {
             shell,
             token,
             bootstrap,
-        } = match startup::spawn_terminal(command, None) {
+            native_insertion,
+        } = match startup::spawn_terminal(command, None, self.settings.powershell_native_insertion)
+        {
             Ok(value) => value,
             Err(error) => {
                 self.tmux_notice = Some(format!(
@@ -692,8 +1096,10 @@ impl KeaRoot {
             );
             view.set_marker_auth(kea_app::shell::token::live_auth(token));
             view.bootstrap_file = bootstrap;
+            view.native_insertion = native_insertion;
             view
         });
+        view.update(cx, |view, cx| view.save_recovery(cx));
         let title = if tmux_session.host().destination().is_some() {
             format!(
                 "tmux · {} · {}",
@@ -799,7 +1205,11 @@ impl KeaRoot {
         let (title, message) = match &tab.backing {
             TerminalBacking::Process => (
                 format!("Close {}?", tab.title),
-                "Closing ends this terminal's process and discards its draft and temporary history. Saved recordings remain on disk. Other terminals keep running.".to_string(),
+                if tab.view.read(cx).settings.draft_recovery {
+                    "Closing ends this terminal's process and discards its unsent draft and its recovery snapshot. Saved recordings remain on disk. Other terminals keep running.".to_string()
+                } else {
+                    "Closing ends this terminal's process and discards its draft and temporary history. Draft recovery is disabled. Saved recordings remain on disk. Other terminals keep running.".to_string()
+                },
             ),
             TerminalBacking::Tmux { session } => {
                 let (name, host) = (session.name(), session.host().label());
@@ -839,12 +1249,20 @@ impl KeaRoot {
             self.suspend_active(window, cx);
         }
         // Drop the view's pump/subscriptions and PTY, not merely its UI element.
-        if self.tabs.remove(id).is_some() {
+        if let Some(tab) = self.tabs.remove(id) {
+            command_editor::remove_recovery(tab.view.read(cx).recovery_id, cx);
             command_editor::forget_tab_history(id.0, cx);
             if selected {
                 self.focus_selected(window, cx);
             }
             cx.notify();
+        }
+    }
+
+    fn release_window_drafts(&self, cx: &mut App) {
+        for (id, tab) in self.tabs.iter() {
+            command_editor::forget_tab_history(id.0, cx);
+            command_editor::remove_recovery(tab.view.read(cx).recovery_id, cx);
         }
     }
 
@@ -855,6 +1273,7 @@ impl KeaRoot {
                 .iter()
                 .any(|(_, tab)| Self::needs_confirmation(tab, cx))
         {
+            self.release_window_drafts(cx);
             return true;
         }
         self.request_close_window(window, cx);
@@ -871,6 +1290,7 @@ impl KeaRoot {
             .any(|(_, tab)| Self::needs_confirmation(tab, cx))
         {
             self.close_allowed = true;
+            self.release_window_drafts(cx);
             window.remove_window();
             return;
         }
@@ -878,10 +1298,22 @@ impl KeaRoot {
             .tabs
             .iter()
             .any(|(_, tab)| matches!(&tab.backing, TerminalBacking::Tmux { .. }));
+        let recovery = self
+            .tabs
+            .iter()
+            .any(|(_, tab)| tab.view.read(cx).settings.draft_recovery);
         let message = if has_tmux {
-            "All Kea terminal client processes will end and drafts/temporary history will be discarded. Attached tmux sessions keep running; kill them explicitly from the tmux manager if that is what you intend."
+            if recovery {
+                "All Kea terminal client processes will end and unsent drafts/recovery snapshots will be discarded. Attached tmux sessions keep running; kill them explicitly from the tmux manager if that is what you intend."
+            } else {
+                "All Kea terminal client processes will end and drafts/temporary history will be discarded; draft recovery is disabled. Attached tmux sessions keep running; kill them explicitly from the tmux manager if that is what you intend."
+            }
         } else {
-            "All terminal processes will end. Drafts and temporary session history will be discarded; saved recordings remain on disk."
+            if recovery {
+                "All terminal processes will end. Unsent drafts and recovery snapshots will be discarded; saved recordings remain on disk."
+            } else {
+                "All terminal processes will end. Drafts and temporary session history will be discarded; draft recovery is disabled. Saved recordings remain on disk."
+            }
         };
         let weak = cx.entity().downgrade();
         let restore = weak.clone();
@@ -889,11 +1321,14 @@ impl KeaRoot {
             let weak = weak.clone();
             let restore = restore.clone();
             dialog
-                .title("Close all Kea terminals?")
+                .title("Close all terminals in this window?")
                 .child(message)
                 .confirm()
                 .on_ok(move |_, window, cx| {
-                    let _ = weak.update(cx, |this, _| this.close_allowed = true);
+                    let _ = weak.update(cx, |this, cx| {
+                        this.close_allowed = true;
+                        this.release_window_drafts(cx);
+                    });
                     window.defer(cx, |window, _| window.remove_window());
                     true
                 })
@@ -939,6 +1374,11 @@ impl KeaRoot {
 
 impl Render for KeaRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_shared_settings(window, cx);
+        if self.close_when_empty && self.tabs.is_empty() {
+            self.close_when_empty = false;
+            window.defer(cx, |window, _| window.remove_window());
+        }
         if !window.is_window_active() {
             self.held_keys = None;
         }
@@ -954,26 +1394,11 @@ impl Render for KeaRoot {
             self.preview = None;
         }
         if let Some(preview) = &mut self.preview {
-            let now = std::time::Instant::now();
-            let step =
-                (now.duration_since(preview.updated).as_secs_f32() / 0.11).min(1.) * preview.width;
-            preview.updated = now;
-            for (i, offset) in preview.offsets.iter_mut().enumerate() {
-                let target = if preview.from < i && i <= preview.to {
-                    -preview.width
-                } else if preview.to <= i && i < preview.from {
-                    preview.width
-                } else {
-                    0.
-                };
-                *offset += (target - *offset).clamp(-step, step);
-                if (*offset - target).abs() > 0.1 {
-                    window.request_animation_frame();
-                }
-            }
+            preview.animate(&self.scroll, window);
         }
         let mut strip = div()
             .id("terminal-tabs")
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::outside_release))
             .flex()
             .items_center()
             .h(px(34.))
@@ -985,22 +1410,23 @@ impl Render for KeaRoot {
                 cx.listener(|this, event: &gpui::DragMoveEvent<DraggedTab>, _, cx| {
                     let drag = event.drag(cx);
                     let pointer = event.event.position;
-                    if !event.bounds.contains(&pointer)
-                        || !this
-                            .tabs
-                            .iter()
-                            .map(|(id, _)| id)
-                            .eq(drag.order.iter().copied())
-                    {
+                    if !event.bounds.contains(&pointer) {
                         if this.preview.take().is_some() {
                             cx.notify();
                         }
                         return;
                     }
-                    let Some(from) = drag.order.iter().position(|id| *id == drag.id) else {
-                        return;
+                    let same_strip = this
+                        .tabs
+                        .iter()
+                        .map(|(id, _)| id)
+                        .eq(drag.order.iter().copied());
+                    let widths_len = if same_strip {
+                        drag.order.len()
+                    } else {
+                        this.tabs.len()
                     };
-                    let Some(widths) = (0..drag.order.len())
+                    let Some(widths) = (0..widths_len)
                         .map(|i| {
                             this.scroll
                                 .bounds_for_item(i)
@@ -1011,31 +1437,47 @@ impl Render for KeaRoot {
                         return;
                     };
                     let x = f32::from(pointer.x - event.bounds.origin.x - this.scroll.offset().x);
-                    let Some(to) = kea_app::tabs::drag_slot(&widths, from, x) else {
+                    let from = if same_strip {
+                        let Some(from) = drag.order.iter().position(|id| *id == drag.id) else {
+                            return;
+                        };
+                        from
+                    } else {
+                        // An external tab has no item in this strip. Treat the
+                        // insertion slot as an appendable virtual item.
+                        widths.len()
+                    };
+                    let Some(to) = (if same_strip {
+                        kea_app::tabs::drag_slot(&widths, from, x)
+                    } else {
+                        kea_app::tabs::drag_slot_external(&widths, x)
+                    }) else {
                         return;
                     };
-                    let preview = this.preview.get_or_insert_with(|| TabPreview {
-                        from,
-                        to,
-                        width: widths[from],
-                        offsets: vec![0.; widths.len()],
-                        updated: std::time::Instant::now(),
-                    });
+                    let preview = this
+                        .preview
+                        .get_or_insert_with(|| TabPreview::new(from, widths));
                     preview.to = to;
                     cx.notify();
                 }),
             )
-            .on_drop(cx.listener(|this, drag: &DraggedTab, _, cx| {
+            .on_drop(cx.listener(|this, drag: &DraggedTab, _window, cx| {
                 if let Some(preview) = this.preview.take() {
-                    if this
+                    let same_strip = this
                         .tabs
                         .iter()
                         .map(|(id, _)| id)
-                        .eq(drag.order.iter().copied())
-                        && drag.order.get(preview.from) == Some(&drag.id)
-                    {
+                        .eq(drag.order.iter().copied());
+                    if same_strip && drag.order.get(preview.from) == Some(&drag.id) {
                         this.tabs.reorder(drag.id, drag.order[preview.to]);
                         this.reveal_active();
+                    } else if !same_strip && drag.source.entity_id() != cx.entity().entity_id() {
+                        this.schedule_receive_from_window(
+                            drag.source.clone(),
+                            drag.id,
+                            preview.to,
+                            cx,
+                        );
                     }
                     cx.notify();
                 }
@@ -1066,6 +1508,7 @@ impl Render for KeaRoot {
                 order: order.clone(),
                 id,
                 label: label.clone(),
+                source: cx.entity().downgrade(),
             };
             strip = strip.child(
                 div().flex_shrink_0().h_full().child(
@@ -1087,7 +1530,13 @@ impl Render for KeaRoot {
                         } else {
                             cx.theme().border
                         })
-                        .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                        .on_drag(drag, |drag, _, _, cx| {
+                            let ghost = cx.new(|_| drag.clone());
+                            let _ = drag.source.update(cx, |root, _| {
+                                root.dragged_tab = Some(ghost.downgrade());
+                            });
+                            ghost
+                        })
                         .child(
                             Button::new(("activate-terminal", id.0))
                                 .label(label)
@@ -1191,6 +1640,7 @@ impl Render for KeaRoot {
                 "No terminals open. Use + or the New terminal shortcut to open a local shell.",
             )
         };
+        let other_windows = self.other_windows(cx.entity().entity_id(), cx);
 
         let tmux_manager = self.tmux_open.then(|| {
             let mut panel = div()
@@ -1407,8 +1857,33 @@ impl Render for KeaRoot {
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(concat!("v", env!("CARGO_PKG_VERSION"))),
+                             )
+                              .children(update_control)
+                            .child(
+                                Button::new("move-terminal-new-window")
+                                    .label("New window")
+                                    .ghost()
+                                    .small()
+                                    .tooltip("Move the active terminal to a new Kea window")
+                                    .disabled(self.tabs.active_id().is_none())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.move_to_new_window(window, cx);
+                                    })),
                             )
-                            .children(update_control),
+                            .children(other_windows.iter().map(|(target, index)| {
+                                let target = target.downgrade();
+                                Button::new(("move-terminal-existing-window", *index))
+                                    .label(format!("Move to window {index}"))
+                                    .ghost()
+                                    .small()
+                                    .tooltip("Move the active terminal to this Kea window")
+                                    .disabled(self.tabs.active_id().is_none())
+                                    .on_click(cx.listener(move |this, _, _window, cx| {
+                                        if let Some(target) = target.upgrade() {
+                                            this.move_to_existing_window(target, cx);
+                                        }
+                                    }))
+                            })),
                     )
                     .on_close_window(
                         cx.listener(|this, _, window, cx| this.request_close_window(window, cx)),

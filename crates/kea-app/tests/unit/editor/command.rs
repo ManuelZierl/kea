@@ -91,6 +91,83 @@ fn component_replaces_utf16_ranges_without_a_keycode_approximation(cx: &mut Test
 }
 
 #[gpui::test]
+fn additive_selection_copy_is_ordered_and_selected_send_is_safe(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        register_languages();
+    });
+    let window = cx.add_window(|window, cx| {
+        let view = cx.new(|_| EmptyView);
+        Root::new(view, window, cx)
+    });
+    window
+        .update(cx, |_, window, cx| {
+            let editor = new_draft(None, &Settings::default(), "zero 😀 one two", window, cx);
+            editor.update(cx, |state, cx| {
+                state.focus(window, cx);
+                state.add_selection(0..4, cx);
+                state.add_selection(10..13, cx);
+                assert_eq!(
+                    state.selected_texts(),
+                    vec!["zero".to_string(), "one".to_string()]
+                );
+            });
+            assert!(selected_text_for_submission(&editor, window, cx).is_none());
+            editor.update(cx, |state, cx| state.clear_multiple_selections(window, cx));
+            assert_eq!(
+                selected_text_for_submission(&editor, window, cx).as_deref(),
+                Some("one")
+            );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn multi_range_unicode_replacement_is_one_undo_step(cx: &mut TestAppContext) {
+    let result = undo_redo_after(cx, |window, cx| {
+        let editor = new_draft(None, &Settings::default(), "zero 😀 one", window, cx);
+        editor.update(cx, |state, cx| {
+            state.add_selection(10..13, cx);
+            state.add_selection(0..4, cx);
+            state.replace_text_in_range(None, "🦜", window, cx);
+            assert_eq!(state.selected_ranges(), vec![4..4, 14..14]);
+        });
+        editor
+    });
+    assert_eq!(
+        result,
+        (
+            "🦜 😀 🦜".into(),
+            "zero 😀 one".into(),
+            "🦜 😀 🦜".into(),
+            0
+        )
+    );
+}
+
+#[gpui::test]
+fn single_line_and_masked_fields_cannot_acquire_additive_edits(cx: &mut TestAppContext) {
+    cx.update(gpui_component::init);
+    cx.add_window(|window, cx| {
+        for masked in [false, true] {
+            let field = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .masked(masked)
+                    .default_value("abcd")
+            });
+            field.update(cx, |state, cx| {
+                state.add_selection(0..1, cx);
+                state.add_selection(2..3, cx);
+                assert!(!state.has_multiple_selections());
+                assert_eq!(state.value().as_ref(), "abcd");
+            });
+        }
+        let view = cx.new(|_| EmptyView);
+        Root::new(view, window, cx)
+    });
+}
+
+#[gpui::test]
 fn successful_fresh_draft_commits_exact_submission_for_recall(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_component::init(cx);

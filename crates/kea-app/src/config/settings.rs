@@ -55,6 +55,8 @@ pub struct Settings {
     pub animate_logo: bool,
     /// Persist successful compose submissions; explicit saved memories always persist.
     pub history_persistence: bool,
+    /// Keep bounded snapshots of unsent drafts for crash/restart recovery.
+    pub draft_recovery: bool,
     /// Require an explicit Enter before forwarding Ctrl-C; Copy is unaffected.
     pub confirm_ctrl_c: bool,
     /// Passive recommendations never edit or submit a draft.
@@ -63,6 +65,9 @@ pub struct Settings {
     pub composer_action_prefix: String,
     /// Check GitHub Releases once when the initial Windows window starts.
     pub check_for_updates: bool,
+    /// Opt in to the PowerShell/PSReadLine native multiline insertion adapter.
+    /// The default remains the guarded terminal paste path.
+    pub powershell_native_insertion: bool,
 }
 
 impl Default for Settings {
@@ -82,10 +87,12 @@ impl Default for Settings {
             shift_mouse_selects_locally: true,
             animate_logo: true,
             history_persistence: false,
+            draft_recovery: false,
             confirm_ctrl_c: false,
             composer_suggestions: true,
             composer_action_prefix: "::".into(),
             check_for_updates: true,
+            powershell_native_insertion: false,
         }
     }
 }
@@ -191,9 +198,13 @@ impl Settings {
                     }
                 }
                 "history_persistence" => settings.history_persistence = boolean(value)?,
+                "draft_recovery" => settings.draft_recovery = boolean(value)?,
                 "confirm_ctrl_c" => settings.confirm_ctrl_c = boolean(value)?,
                 "composer_suggestions" => settings.composer_suggestions = boolean(value)?,
                 "check_for_updates" => settings.check_for_updates = boolean(value)?,
+                "powershell_native_insertion" => {
+                    settings.powershell_native_insertion = boolean(value)?
+                }
                 "composer_action_prefix" => {
                     let prefix = if value == "none" { "" } else { value };
                     anyhow::ensure!(crate::editor::workflow::valid_prefix(prefix),
@@ -330,6 +341,8 @@ post_submit_focus = {post_submit_focus}\n\
 submitted_draft = {submitted_draft}\n\
 persist_history = {}\n\
 history_persistence = {}\n\
+draft_recovery = {}\n\
+powershell_native_insertion = {}\n\
 confirm_ctrl_c = {}\n\
 composer_suggestions = {}\n\
 composer_action_prefix = {composer_action_prefix}\n\
@@ -345,6 +358,8 @@ soft_wrap = {}\n\
 output_wrap = {}\n",
             self.persist_history,
             self.history_persistence,
+            self.draft_recovery,
+            self.powershell_native_insertion,
             self.confirm_ctrl_c,
             self.composer_suggestions,
             self.check_for_updates,

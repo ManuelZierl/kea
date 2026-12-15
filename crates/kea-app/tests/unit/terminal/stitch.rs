@@ -178,6 +178,8 @@ fn screen(rows: &[&str], selected: impl Fn(usize, usize) -> bool) -> kea_alacrit
         display_offset: 0,
         history_size: 0,
         local_caret: None,
+        local_anchor: None,
+        secondary_carets: Vec::new(),
         selection_invalidated: false,
     }
 }

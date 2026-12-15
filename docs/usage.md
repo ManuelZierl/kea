@@ -134,7 +134,7 @@ Terminal applications receive encoded terminal input, not raw physical keyboard 
 - **Shift+drag** selects locally by default and freezes the displayed grid so busy output cannot move the text underneath the selection. The child and recording continue. Shift-modified hover is suppressed so positioning for that reserved gesture cannot update the child TUI. **Return live** (F9) restores live viewing and input. Set `shift_mouse_selects_locally = false` to forward Shift pointer input to mouse-reporting applications. **Shift+wheel** always uses Kea scrollback.
 - **Select text** in the terminal header enters local selection without a modifier gesture. F4 does the same from composer/chrome; from terminal focus use Ctrl/Cmd+L, then F4.
 - **Ctrl+Shift+drag** forces the same frozen local selection even when the Shift override is disabled.
-- A local selection/caret owns Copy, Esc and navigation/extension keys. In the live view, other input clears it and reaches the child on the first key. Alt-drag creates a column selection after local ownership is established.
+- A local selection/caret owns Copy, Esc and navigation/extension keys. In the live view, other input clears it and reaches the child on the first key. Once local, Alt-click adds a caret and Alt-drag adds a range (Ctrl also works). Shift extends the active range; Shift+Alt-drag starts a rectangle. Additive gestures freeze the view. Copy joins disjoint ranges in reading order with newlines.
 
 For long shell output, hold a local drag at or beyond the terminal's upper/lower
 edge to scroll and extend the selection without repeatedly moving the pointer.

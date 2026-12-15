@@ -9,6 +9,7 @@ mod scroll_capture;
 mod settings_window;
 mod shell_metadata;
 mod startup;
+mod tab_preview;
 mod tabs;
 mod terminal_input;
 mod text_viewer;
@@ -69,7 +70,17 @@ struct TerminalFontMetrics {
     line_height: Pixels,
 }
 
+struct PendingInsertion {
+    nonce: String,
+    generation: u64,
+    started: Instant,
+    editor: Entity<InputState>,
+    text: String,
+    _request: tempfile::TempPath,
+}
+
 struct KeaView {
+    recovery_id: u64,
     visible: bool,
     session: Session,
     document: Document,
@@ -77,6 +88,8 @@ struct KeaView {
     input_context: InputContext,
     /// Deleted once the integrated shell reports, or when the tab closes.
     bootstrap_file: Option<kea_app::shell::BootstrapFile>,
+    native_insertion: Option<kea_app::shell::PowerShellNativeInsertion>,
+    pending_insertion: Option<PendingInsertion>,
     shell: Option<ShellFlavor>,
     keymap: Keymap,
     settings: Settings,
@@ -127,6 +140,7 @@ struct KeaView {
     _composer_change: Subscription,
     _composer_keys: Subscription,
     _pump: Task<()>,
+    window_handle: std::cell::Cell<AnyWindowHandle>,
     _appearance: Subscription,
     _filter_change: Subscription,
     _focus_lost: Subscription,

@@ -446,34 +446,35 @@ impl TextElement {
         last_layout: &LastLayout,
         bounds: &mut Bounds<Pixels>,
         cx: &mut App,
-    ) -> Option<Path<Pixels>> {
+    ) -> Vec<Path<Pixels>> {
         let state = self.state.read(cx);
-        let mut selected_range = state.selected_range;
+        let mut ranges = vec![state.selected_range];
+        ranges.extend(state.secondary_ranges.iter().copied());
         if let Some(ime_marked_range) = &state.ime_marked_range {
             if !ime_marked_range.is_empty() {
-                selected_range = (ime_marked_range.end..ime_marked_range.end).into();
+                ranges = vec![(ime_marked_range.end..ime_marked_range.end).into()];
             }
         }
-        if selected_range.is_empty() {
-            return None;
-        }
-
-        if state.masked {
-            // Because masked use `*`, 1 char with 1 byte.
-            selected_range.start = state.text.offset_to_char_index(selected_range.start);
-            selected_range.end = state.text.offset_to_char_index(selected_range.end);
-        }
-
-        let (start_ix, end_ix) = if selected_range.start < selected_range.end {
-            (selected_range.start, selected_range.end)
-        } else {
-            (selected_range.end, selected_range.start)
-        };
-
-        let range = start_ix.max(last_layout.visible_range_offset.start)
-            ..end_ix.min(last_layout.visible_range_offset.end);
-
-        Self::layout_match_range(range, &last_layout, bounds)
+        ranges
+            .into_iter()
+            .filter_map(|mut selected_range| {
+                if selected_range.is_empty() {
+                    return None;
+                }
+                if state.masked {
+                    selected_range.start = state.text.offset_to_char_index(selected_range.start);
+                    selected_range.end = state.text.offset_to_char_index(selected_range.end);
+                }
+                let (start_ix, end_ix) = if selected_range.start < selected_range.end {
+                    (selected_range.start, selected_range.end)
+                } else {
+                    (selected_range.end, selected_range.start)
+                };
+                let range = start_ix.max(last_layout.visible_range_offset.start)
+                    ..end_ix.min(last_layout.visible_range_offset.end);
+                Self::layout_match_range(range, last_layout, bounds)
+            })
+            .collect()
     }
 
     /// Calculate the visible range of lines in the viewport.
@@ -806,7 +807,7 @@ pub(super) struct PrepaintState {
     cursor_scroll_offset: Point<Pixels>,
     /// row index (zero based), no wrap, same line as the cursor.
     current_row: Option<usize>,
-    selection_path: Option<Path<Pixels>>,
+    selection_paths: Vec<Path<Pixels>>,
     hover_highlight_path: Option<Path<Pixels>>,
     search_match_paths: Vec<(Path<Pixels>, bool)>,
     document_color_paths: Vec<(Path<Pixels>, Hsla)>,
@@ -1166,7 +1167,7 @@ impl Element for TextElement {
         last_layout.cursor_bounds = cursor_bounds;
 
         let search_match_paths = self.layout_search_matches(&last_layout, &mut bounds, cx);
-        let selection_path = self.layout_selections(&last_layout, &mut bounds, cx);
+        let selection_paths = self.layout_selections(&last_layout, &mut bounds, cx);
         let hover_highlight_path = self.layout_hover_highlight(&last_layout, &mut bounds, cx);
         let document_color_paths =
             self.layout_document_colors(&document_colors, &last_layout, &bounds);
@@ -1230,7 +1231,7 @@ impl Element for TextElement {
             cursor_bounds,
             cursor_scroll_offset,
             current_row,
-            selection_path,
+            selection_paths,
             search_match_paths,
             hover_highlight_path,
             hover_definition_hitbox,
@@ -1348,7 +1349,7 @@ impl Element for TextElement {
                 }
             }
 
-            if let Some(path) = prepaint.selection_path.take() {
+            for path in prepaint.selection_paths.drain(..) {
                 window.paint_path(path, cx.theme().selection);
             }
 
@@ -1468,6 +1469,45 @@ impl Element for TextElement {
 
             cx.notify();
         });
+
+        let state = self.state.read(cx);
+        if focused
+            && state.mode.is_code_editor()
+            && (!selected_range.is_empty() || state.has_multiple_selections())
+        {
+            let accent = cx.theme().caret;
+            let visible = &prepaint.last_layout.visible_range_offset;
+            for (index, (anchor, head)) in state.selection_markers().into_iter().enumerate() {
+                let marker = |offset: usize| {
+                    if offset < visible.start || offset > visible.end {
+                        return None;
+                    }
+                    state
+                        .range_to_bounds(&(offset..offset))
+                        .filter(|bounds| input_bounds.contains(&bounds.origin))
+                };
+                if index == 0 && anchor != head {
+                    if let Some(bounds) = marker(anchor) {
+                        let at = bounds.origin + point(px(0.), line_height - px(5.));
+                        window.paint_quad(
+                            fill(Bounds::new(at, size(px(5.), px(5.))), accent)
+                                .corner_radii(px(2.5)),
+                        );
+                    }
+                }
+                if let Some(bounds) = marker(head) {
+                    let (width, color) = if index == 0 {
+                        (px(2.), accent)
+                    } else {
+                        (px(1.), accent.opacity(0.65))
+                    };
+                    window.paint_quad(fill(
+                        Bounds::new(bounds.origin, size(width, line_height)),
+                        color,
+                    ));
+                }
+            }
+        }
 
         if let Some(hitbox) = prepaint.hover_definition_hitbox.as_ref() {
             window.set_cursor_style(gpui::CursorStyle::PointingHand, &hitbox);

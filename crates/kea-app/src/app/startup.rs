@@ -2,7 +2,10 @@ use super::*;
 use anyhow::{Context as _, Result};
 use gpui_component::TitleBar;
 use kea_app::{
-    editor::history as draft_history, history::session_files, reverse_search::view, update,
+    editor::{history as draft_history, recovery::RecoveryHandle},
+    history::session_files,
+    reverse_search::view,
+    update,
 };
 use std::{ffi::OsString, fs::File, path::PathBuf};
 
@@ -107,7 +110,9 @@ Sessions are temporary unless Save session or --record is used. Saved recordings
         );
     }
 
+    let (settings, settings_warning) = Settings::load();
     let mut bootstrap = None;
+    let mut native_insertion = None;
     let (session, shell, marker_auth) = if demo {
         (Session::demo()?, None, kea_core::MarkerAuth::Replay)
     } else if let Some(path) = replay {
@@ -120,8 +125,13 @@ Sessions are temporary unless Save session or --record is used. Saved recordings
         }
         (session, None, kea_core::MarkerAuth::Replay)
     } else {
-        let spawned = spawn_terminal(command, record.as_deref())?;
+        let spawned = spawn_terminal(
+            command,
+            record.as_deref(),
+            settings.powershell_native_insertion,
+        )?;
         bootstrap = spawned.bootstrap;
+        native_insertion = spawned.native_insertion;
         (
             spawned.session,
             spawned.shell,
@@ -136,8 +146,25 @@ Sessions are temporary unless Save session or --record is used. Saved recordings
         InitialFocus::Editor
     };
     let (keymap, warning) = Keymap::load();
-    let (settings, settings_warning) = Settings::load();
     let mut warnings: Vec<String> = warning.into_iter().chain(settings_warning).collect();
+    let (recovery_handle, recovered_drafts) =
+        if settings.draft_recovery && !demo && !replay_requested {
+            match session_files::session_directory() {
+                Ok(directory) => match RecoveryHandle::start(directory.join("draft-recovery")) {
+                    Ok((handle, recovered)) => (Some(handle), recovered),
+                    Err(error) => {
+                        warnings.push(format!("Draft recovery is unavailable: {error}."));
+                        (None, None)
+                    }
+                },
+                Err(error) => {
+                    warnings.push(format!("Draft recovery is unavailable: {error}."));
+                    (None, None)
+                }
+            }
+        } else {
+            (None, None)
+        };
     // Load explicit draft-history persistence before entering the UI loop.
     let persisted_history = if settings.persist_history && !demo && !replay_requested {
         match session_files::session_directory() {
@@ -185,14 +212,19 @@ Sessions are temporary unless Save session or --record is used. Saved recordings
             if let Some((path, entries)) = persisted_history {
                 command_editor::set_history_persistence(path, entries, cx);
             }
+            command_editor::configure_recovery(recovery_handle, recovered_drafts, cx);
             cx.on_app_quit(|cx| {
                 command_editor::flush_history_persistence(cx);
+                let _ = command_editor::finish_recovery(true, cx);
                 async {}
             })
             .detach();
             view::install(cx);
             cx.on_window_closed(|cx| {
                 if cx.windows().is_empty() {
+                    // Closing one of several windows must not discard drafts
+                    // owned by the remaining windows.
+                    let _ = command_editor::finish_recovery(true, cx);
                     cx.quit();
                 }
             })
@@ -227,8 +259,14 @@ Sessions are temporary unless Save session or --record is used. Saved recordings
                         window,
                         cx,
                     );
+                    if let Some(recovered) = command_editor::take_recovered(cx) {
+                        view.restore_recovered(recovered, window, cx);
+                    } else {
+                        view.save_recovery(cx);
+                    }
                     view.set_marker_auth(marker_auth);
                     view.bootstrap_file = bootstrap;
+                    view.native_insertion = native_insertion;
                     view
                 });
                 let weak = view.downgrade();
@@ -242,6 +280,7 @@ Sessions are temporary unless Save session or --record is used. Saved recordings
                     });
                 });
                 let app = cx.new(|cx| KeaRoot::new(view, window, cx));
+                KeaRoot::register(&app, cx);
                 let weak = app.downgrade();
                 window.on_window_should_close(cx, move |window, cx| {
                     weak.update(cx, |root, cx| root.should_close(window, cx))
@@ -294,6 +333,7 @@ pub(super) struct SpawnedTerminal {
     pub token: kea_core::MarkerToken,
     /// Deleted when dropped; the view drops it once the shell has reported.
     pub bootstrap: Option<kea_app::shell::BootstrapFile>,
+    pub native_insertion: Option<kea_app::shell::PowerShellNativeInsertion>,
 }
 
 /// Shared startup path for a fresh local terminal. Never changes process-wide cwd.
@@ -303,6 +343,7 @@ pub(super) struct SpawnedTerminal {
 pub(super) fn spawn_terminal(
     mut command: Vec<OsString>,
     record: Option<&std::path::Path>,
+    native_insertion_enabled: bool,
 ) -> Result<SpawnedTerminal> {
     #[cfg(windows)]
     if command.is_empty() {
@@ -315,11 +356,19 @@ pub(super) fn spawn_terminal(
     };
     let mut shell = detected.filter(|_| integration_error.is_none());
     // Install after the user's profile; do not inject source through PSReadLine.
+    let mut native_insertion = None;
     if shell == Some(ShellFlavor::PowerShell) {
         if command.is_empty() {
             command.push(std::env::var_os("SHELL").context("PowerShell executable unavailable")?);
         }
-        let script = String::from_utf8(ShellFlavor::PowerShell.integration(&command, &token))?;
+        let mut script = String::from_utf8(ShellFlavor::PowerShell.integration(&command, &token))?;
+        if native_insertion_enabled {
+            let adapter = kea_app::shell::PowerShellNativeInsertion::new(
+                &kea_app::shell::bootstrap_directory(),
+            )?;
+            script.push_str(&adapter.startup_script()?);
+            native_insertion = Some(adapter);
+        }
         if !command
             .iter()
             .any(|arg| arg.to_string_lossy().eq_ignore_ascii_case("-noexit"))
@@ -373,5 +422,6 @@ pub(super) fn spawn_terminal(
         shell,
         token,
         bootstrap,
+        native_insertion,
     })
 }

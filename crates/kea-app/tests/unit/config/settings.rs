@@ -92,6 +92,8 @@ fn saved_settings_round_trip_and_replace_the_previous_snapshot() {
         composer_suggestions: false,
         composer_action_prefix: "!!".into(),
         check_for_updates: false,
+        draft_recovery: false,
+        powershell_native_insertion: false,
     };
 
     assert_eq!(settings.save_to(&path).unwrap(), None);

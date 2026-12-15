@@ -10,6 +10,28 @@ and `main`, and PRs targeting either branch, run CI and build documentation.
 Maintainers promote tested changes to **`main`** for release. Only matching version
 tags whose commits are reachable from `main` can publish a release.
 
+## Regular-release gates (#58)
+
+Local development evidence, 2026-12-15, working tree based on `e5120b3`.
+These checks do not qualify a tagged candidate. Keep the release blocked
+until the remaining acceptance work is recorded against an exact commit.
+
+| Issues | Local evidence | Open gate |
+| --- | --- | --- |
+| #43, #45, #47, #49 | Xvfb: History/Frozen cancellation and exact PTY delivery, closed-tab recall, search, composer workflow | Repeat on release desktops |
+| #44 | Linux PowerShell 7.7.1 / PSReadLine 2.4.5: five-iteration example and disposable PTY handler tests | Windows profile, console and native history |
+| #48, #50, #51, #72 | Xvfb drag cancellation, detach and return with the same child PID, reorder geometry, structural undo, selection and copy tests | Real compositor drag, modifier, wrapped selection and IME behavior |
+| #52 | `bash scripts/smoke-draft-recovery.sh`: opt-out, forced termination, two Unicode drafts recovered, zero fixture input | Actual updater restart and platform-specific storage failures |
+| #53 | [Short Linux workload](linux-endurance.md) | 24-hour endurance, SSH/tmux, latency and resource budgets |
+| #54 | Controlled Linux upgrade fixture below | Real packaged install, upgrade and rollback on Windows and Linux |
+| #55 | cargo-audit 0.23.0, RustSec `7cd1422b`: zero vulnerability matches; 16 unmaintained, four unsound and five yanked warnings | Triage warnings, verify notices, complete candidate review and enable private reporting |
+| #56 | [Compatibility matrix](terminal-compatibility-alpha.md) | Physical Windows and Linux acceptance; macOS experimental |
+| #57 | [Sample-data quickstart](quickstart-demo.md) | Independent first-run observation and fixes |
+
+After sign-off, freeze the candidate, repeat CI and artifact checks, then
+follow the version and tag procedure below. Verify the published download,
+update channel and documentation against the accepted commit.
+
 ## First public publication
 
 Preparation is separate from publication. Before making the repository public:
@@ -165,6 +187,29 @@ requires a real installation test.
 | Production upgrade to alpha.4 | BLOCKED | No published alpha.4 assets and no alpha.3 setup installer |
 | Windows current-user installer | NOT RUN | Requires a disposable Windows desktop |
 | Linux in-place replacement | NOT RUN | Requires an eligible installation and newer candidate |
+
+### Controlled local updater validation
+
+Run the updater's non-destructive, offline regression gate from the checkout:
+
+```sh
+scripts/validate-local-updater.sh
+```
+
+It exercises production updater tests for release URL provenance,
+version/channel selection, digest parsing, staged-file mutation, archive
+validation, executable probing and replacement guards. On Linux x86_64 it
+also stages, replaces and launches a synthetic executable in a temporary
+directory, checking the new version's startup marker. It does not contact
+GitHub, execute a downloaded artifact or modify an installed copy of Kea.
+Optionally inspect downloaded assets (hashes and archive inventories only):
+
+```sh
+scripts/validate-local-updater.sh /path/to/downloads v0.0.1-alpha.3
+```
+
+This is controlled evidence, not a substitute for real Windows installer or
+Linux in-place upgrade acceptance.
 
 For each upgrade record the OS, architecture, old and new asset names and
 digests, install path, pre-update version and running version after restart.
