@@ -78,6 +78,17 @@ impl<T> Tabs<T> {
         Ok(id)
     }
 
+    /// Insert an already-owned context during an explicit cross-window move.
+    /// IDs are globally reserved, so preserving this ID cannot alias a live tab.
+    pub fn insert_existing(&mut self, id: TabId, value: T, slot: usize) -> Result<(), T> {
+        if self.is_full() || slot > self.len() || self.get(id).is_some() {
+            return Err(value);
+        }
+        self.entries.insert(slot, (id, value));
+        self.active = Some(id);
+        Ok(())
+    }
+
     pub fn activate(&mut self, id: TabId) -> bool {
         if self.get(id).is_none() {
             return false;
@@ -176,6 +187,19 @@ pub fn drag_slot(widths: &[f32], from: usize, x: f32) -> Option<usize> {
     let mut slot = 0;
     for (index, width) in widths.iter().enumerate() {
         if index != from && x >= left + width * 0.5 {
+            slot += 1;
+        }
+        left += width;
+    }
+    Some(slot)
+}
+
+/// Resolve an insertion slot for a tab originating in another window.
+pub fn drag_slot_external(widths: &[f32], x: f32) -> Option<usize> {
+    let mut left = 0.;
+    let mut slot = 0;
+    for width in widths {
+        if x >= left + width * 0.5 {
             slot += 1;
         }
         left += width;

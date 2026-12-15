@@ -46,8 +46,10 @@ plan can be sent in order. With two or more
 drafts, a tab strip appears above the editor; only the active draft is shown, at
 full composer size.
 
-Drag a draft title onto another title in the same terminal to take its position.
-The highlighted edge shows where it will land. The active editor stays active.
+Drag a draft title within the same terminal to reorder it. Once the pointer
+crosses a neighboring title's midpoint, that title slides aside and the
+resulting gap previews the insertion position before release. The active editor
+stays active; dropping outside the strip cancels.
 Undo draft tab change restores the previous order.
 
 - **Titles are automatic:** the first meaningful line of the draft, shortened to

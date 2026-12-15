@@ -128,6 +128,7 @@ impl KeaView {
         self.select_composer_section(active, cx);
         self.composer_workflow.scroll.scroll_to_item(active);
         self.focus_editor(window, cx);
+        self.save_recovery(cx);
     }
 
     fn retain_layout_change(&mut self, before: LayoutSnapshot, cx: &App) {
@@ -471,6 +472,7 @@ impl KeaView {
             observe_sections(&self.composer_workflow.sections, cx);
         self.clear_composer_layout_history();
         self.composer_workflow.reveal = Some(editor);
+        self.save_recovery(cx);
         cx.notify();
         Ok(())
     }
@@ -533,15 +535,12 @@ impl KeaView {
         if !self.editor_available(window, cx) {
             return;
         }
-        let selected = self.editor.update(cx, |state, cx| {
-            let selection = state.selected_text_range(true, window, cx)?;
-            if selection.range.is_empty() {
-                return None;
-            }
-            state.text_for_range(selection.range, &mut None, window, cx)
-        });
+        let selected = command_editor::selected_text_for_submission(&self.editor, window, cx);
         if let Some(text) = selected {
             self.request_submission(text, false, window, cx);
+        } else if self.editor.read(cx).has_multiple_selections() {
+            self.notice = Some("Select a single range to send. Nothing was sent.".into());
+            cx.notify();
         }
     }
 }

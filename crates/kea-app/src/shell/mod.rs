@@ -1,7 +1,9 @@
 use kea_core::MarkerToken;
 use std::ffi::OsString;
 
+mod native_insertion;
 pub mod token;
+pub use native_insertion::PowerShellNativeInsertion;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ShellFlavor {

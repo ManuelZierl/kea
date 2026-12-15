@@ -120,9 +120,21 @@ impl KeaView {
         // constructing an empty section after a split or cancelled submission.
         command_editor::cancel_submission_candidate(cx);
 
-        if let Err(error) = input::paste(&text, self.session.bracketed_paste()) {
-            self.result(Err(error), cx);
+        // Validate the transport before arming confirmation. This preserves
+        // the existing zero-byte rejection for unsupported multiline input;
+        // the History/Frozen return path still performs this check only after
+        // returning live and refreshing receiver state.
+        if self.pending_insertion.is_some() {
+            self.notice =
+                Some("Waiting for PowerShell acknowledgement. No additional input sent.".into());
+            cx.notify();
             return;
+        }
+        if !self.can_insert_native(&text, consume) {
+            if let Err(error) = input::paste(&text, self.session.bracketed_paste()) {
+                self.result(Err(error), cx);
+                return;
+            }
         }
         self.interrupt.cancel();
         self.composer_workflow.menu = None;
@@ -147,6 +159,45 @@ impl KeaView {
         }
     }
 
+    fn can_insert_native(&self, text: &str, consume: bool) -> bool {
+        consume
+            && text.contains('\n')
+            && !self.session.bracketed_paste()
+            && self.native_insertion.is_some()
+            && self.settings.powershell_native_insertion
+            && self.input_context.native_nonce().is_some()
+    }
+
+    pub(super) fn finish_native_insertion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pending) = &self.pending_insertion else {
+            return;
+        };
+        let reply = self
+            .input_context
+            .take_native_reply(pending.generation, &pending.nonce);
+        let current = self.visible
+            && window.is_window_active()
+            && pending.started.elapsed().as_secs() < 5
+            && self.session.input_allowed()
+            && self.editor == pending.editor
+            && self.editor.read(cx).value().as_ref() == pending.text;
+        if current && reply.is_none() && pending.generation == self.input_context.generation() {
+            return;
+        }
+        let pending = self.pending_insertion.take().unwrap();
+        if reply == Some(true) && current {
+            self.record_delivery(&pending.text, InputKind::PowerShell, Some("local"), cx);
+            self.finish_delivery(&pending.text, true, window, cx);
+        } else {
+            self.notice = Some(if reply == Some(false) {
+                "PowerShell rejected the request. Draft kept; inspect the terminal buffer.".into()
+            } else {
+                "PowerShell delivery uncertain or draft changed. Inspect the terminal before retrying.".into()
+            });
+        }
+        cx.notify();
+    }
+
     fn submit_text(
         &mut self,
         text: String,
@@ -163,51 +214,104 @@ impl KeaView {
             }
             _ => InputKind::Application,
         };
+        self.pending_run = None;
+        if self.can_insert_native(&text, consume) {
+            let nonce = self.input_context.native_nonce().unwrap().to_owned();
+            let result = self
+                .native_insertion
+                .as_ref()
+                .unwrap()
+                .write_request(&nonce, &text)
+                .and_then(|request| {
+                    self.session.send(b"\x1b[24~".to_vec())?;
+                    self.document.note_terminal_input();
+                    Ok(request)
+                });
+            self.input_context.invalidate();
+            self.prompt_line.invalidate();
+            match result {
+                Ok(request) => {
+                    self.pending_insertion = Some(PendingInsertion {
+                        nonce,
+                        generation: self.input_context.generation(),
+                        started: Instant::now(),
+                        editor: self.editor.clone(),
+                        text,
+                        _request: request,
+                    });
+                    self.notice = Some("Waiting for PowerShell to accept the draft…".into());
+                    cx.notify();
+                }
+                Err(error) => self.result(Err(error), cx),
+            }
+            return;
+        }
         let result = input::paste(&text, self.session.bracketed_paste()).and_then(|mut bytes| {
             bytes.push(b'\r');
             self.session.send(bytes)
         });
-        self.pending_run = None;
-        let mut closed = None;
-        if result.is_ok() {
-            if shell_ready
-                && !text.is_empty()
+        if let Err(error) = result {
+            self.result(Err(error), cx);
+            return;
+        }
+        self.record_delivery(&text, kind, shell_ready.then_some(&context_id), cx);
+        self.input_context.invalidate();
+        self.prompt_line.invalidate();
+        self.document.note_terminal_input();
+        self.finish_delivery(&text, consume, window, cx);
+    }
+
+    fn record_delivery(
+        &mut self,
+        text: &str,
+        kind: InputKind,
+        context: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(context_id) = context.filter(|_| {
+            !text.is_empty()
                 && text.len() <= kea_document::MAX_COMMAND_BYTES
                 && !text.contains('\0')
-            {
-                let id = self.document.allocate_id();
-                let at = self.session.note_submission(id, &context_id, &text);
-                self.document.note_submission(id, &context_id, &text, at);
-            }
-            let directory = shell_ready
-                .then(|| self.document.directory().map(ToOwned::to_owned))
-                .flatten();
-            self.reverse_search.update(cx, |search, cx| {
-                search.record(text.clone(), kind, directory, cx)
-            });
-            self.session.scroll_bottom();
-            self.session.clear_terminal_selection();
-            self.input_context.invalidate();
-            self.prompt_line.invalidate();
-            self.document.note_terminal_input();
-            command_editor::record_submission(&text, cx);
-            self.clear_composer_layout_history();
-            if consume {
-                closed = self.finish_section_submission(&text, window, cx);
-            }
+        }) {
+            let id = self.document.allocate_id();
+            let at = self.session.note_submission(id, context_id, text);
+            self.document.note_submission(id, context_id, text, at);
+        }
+        let directory = context
+            .is_some()
+            .then(|| self.document.directory().map(ToOwned::to_owned))
+            .flatten();
+        self.reverse_search.update(cx, |search, cx| {
+            search.record(text.to_owned(), kind, directory, cx)
+        });
+        command_editor::record_submission(text, cx);
+    }
 
-            self.dismiss_completion();
-            match self.settings.post_submit_focus {
-                kea_app::config::settings::PostSubmitFocus::Editor => self.focus_editor(window, cx),
-                kea_app::config::settings::PostSubmitFocus::Terminal => window.focus(&self.focus),
-            }
-            self.document_ui.page_start = None;
-            self.document_ui.dirty = true;
+    fn finish_delivery(
+        &mut self,
+        text: &str,
+        consume: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut closed = None;
+        self.session.scroll_bottom();
+        self.session.clear_terminal_selection();
+        self.clear_composer_layout_history();
+        if consume {
+            closed = self.finish_section_submission(text, window, cx);
         }
-        self.result(result, cx);
-        if closed.is_some() {
-            self.notice = closed;
+        self.save_recovery(cx);
+
+        self.dismiss_completion();
+        match self.settings.post_submit_focus {
+            kea_app::config::settings::PostSubmitFocus::Editor => self.focus_editor(window, cx),
+            kea_app::config::settings::PostSubmitFocus::Terminal => window.focus(&self.focus),
         }
+        self.document_ui.page_start = None;
+        self.document_ui.dirty = true;
+        self.notice = closed;
+        cx.notify();
         self.capture_draft_history_warning(cx);
     }
 

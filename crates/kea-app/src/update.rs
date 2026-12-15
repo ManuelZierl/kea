@@ -372,7 +372,7 @@ fn download_verified(update: &UpdateInfo, suffix: &str) -> Result<tempfile::Name
         "update installer exceeds the download limit"
     );
 
-    let mut response = download_client()?
+    let response = download_client()?
         .get(&update.asset_url)
         .send()
         .context("cannot download the Kea update")?
@@ -388,14 +388,23 @@ fn download_verified(update: &UpdateInfo, suffix: &str) -> Result<tempfile::Name
     let directory = staging_directory();
     // Drop abandoned earlier attempts, never another instance's fresh one.
     remove_staged_in(&directory, STALE_STAGED_AGE);
-    std::fs::create_dir_all(&directory).context("cannot create the update staging folder")?;
+    stage_download(response, update, suffix, &directory)
+}
+
+fn stage_download(
+    response: impl std::io::Read,
+    update: &UpdateInfo,
+    suffix: &str,
+    directory: &Path,
+) -> Result<tempfile::NamedTempFile> {
+    std::fs::create_dir_all(directory).context("cannot create the update staging folder")?;
     let mut staged = tempfile::Builder::new()
         .prefix("kea-update-")
         .suffix(suffix)
-        .tempfile_in(&directory)
+        .tempfile_in(directory)
         .context("cannot stage the Kea update")?;
     let copied = std::io::copy(
-        &mut response.by_ref().take(MAX_INSTALLER_BYTES + 1),
+        &mut response.take(MAX_INSTALLER_BYTES + 1),
         staged.as_file_mut(),
     )
     .context("cannot write the staged Kea update")?;
@@ -490,6 +499,14 @@ fn check_linux_install_target(_: &Path) -> Result<()> {
 
 fn prepare_linux_binary(update: &UpdateInfo, target: &Path) -> Result<StagedUpdate> {
     let archive = download_verified(update, ".tar.gz")?;
+    stage_linux_binary(archive, update.version.clone(), target)
+}
+
+fn stage_linux_binary(
+    archive: tempfile::NamedTempFile,
+    version: Version,
+    target: &Path,
+) -> Result<StagedUpdate> {
     let directory = target
         .parent()
         .context("the Kea executable has no parent directory")?;
@@ -502,7 +519,7 @@ fn prepare_linux_binary(update: &UpdateInfo, target: &Path) -> Result<StagedUpda
         .keep()
         .context("cannot retain the staged Kea update")?;
     Ok(StagedUpdate {
-        version: update.version.clone(),
+        version,
         staged_path,
         expected_sha256,
         replaces: Some(target.to_path_buf()),

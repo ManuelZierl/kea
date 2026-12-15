@@ -69,3 +69,29 @@ space are not written. A write failure stops draft persistence and is reported
 visibly while in-memory recall continues for the current process. Loading is
 bounded to the newest 500 entries and rejects files larger than 16 MiB rather
 than reading unbounded input during startup.
+
+## Unsent-draft recovery
+
+`draft_recovery = true` is a separate, opt-in setting for unsent composer text.
+Kea writes bounded, private snapshots to the session data directory using a
+checksummed sibling replacement. Writes are debounced and performed by a
+background worker. A crash can lose the current 200 ms coalescing interval
+plus the duration of a write. Only the last successful snapshot is recoverable.
+The limit is 8 MiB including encoded metadata. One process owns the recovery
+directory at a time; a conflicting or corrupt snapshot produces a warning.
+
+After a crash or forced termination, the next normal launch offers the saved
+drafts as editable composer sections. Recovery restores text and ordering only:
+it never restores a PTY, receiver, confirmation, execution queue or live
+connection, and nothing is submitted automatically. Drafts recovered from
+multiple previous tabs are presented together in the initial composer because
+the old terminal receivers no longer exist.
+
+Normal quit and confirmed tab close discard the corresponding recovery snapshot.
+An explicit update restart flushes it before replacing the process. With
+recovery disabled, Kea does not create the recovery directory or write draft
+content; close confirmation protects unsent work but cannot restore it.
+Snapshots are plaintext in `draft-recovery/unsent.kea` under the session
+directory and may contain secrets. Changes to the setting apply at the next
+launch. Disabling recovery does not erase an existing crash snapshot; remove
+that file with Kea closed to discard it.

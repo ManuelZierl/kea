@@ -29,56 +29,42 @@ impl KeaView {
             return;
         };
         let reporting = self.session.terminal_mouse_reporting();
-        let normal_owner = selection::mouse_owner(
+        let owner = selection::mouse_owner(
             reporting,
             self.settings.shift_mouse_selects_locally,
             self.session.terminal_explicit_selection_active(),
             event.modifiers.shift,
             event.modifiers.alt,
-        );
-        let preserve_shift_selection = selection::preserves_shift_selection(
-            event.modifiers.shift,
             event.modifiers.control,
-            self.session.terminal_explicit_selection_active(),
-            self.session.terminal_has_selection(),
         );
-        let frozen_gesture = selection::frozen_drag(event.modifiers.control, event.modifiers.shift)
-            || selection::local_shift_drag_freezes(event.modifiers.shift, normal_owner);
-        if frozen_gesture {
+        if owner.freezes(event.modifiers.shift) {
             self.session.freeze_display();
-            if !preserve_shift_selection {
-                self.session.clear_terminal_selection();
-            }
         }
-        let owner = if frozen_gesture {
-            if event.modifiers.alt {
-                selection::MouseOwner::LocalBlock
-            } else {
-                selection::MouseOwner::LocalSimple
-            }
-        } else {
-            normal_owner
-        };
         let gesture = selection::Gesture::new(
             point,
             owner,
-            self.session.terminal_explicit_selection_active(),
             event.modifiers.shift,
-            self.session.terminal_has_selection(),
+            event.modifiers.control,
+            self.session.terminal_local_selection_active(),
         );
         self.terminal_gesture = Some(gesture);
         self.terminal_gesture_bounds = self.terminal_bounds;
         self.terminal_selection_scroll_at = None;
         match owner {
-            MouseOwner::LocalSimple | MouseOwner::LocalBlock => {
-                if gesture.shift_extend {
-                    self.session.extend_terminal_selection(point);
-                } else if gesture.explicit {
-                    self.session.place_terminal_selection_caret(point);
-                } else {
-                    self.session.begin_terminal_selection(point);
-                }
+            MouseOwner::LocalSimple | MouseOwner::LocalBlock | MouseOwner::LocalAdd => {
                 self.notice = None;
+                if owner == MouseOwner::LocalAdd {
+                    if !self.session.add_terminal_selection(point) {
+                        self.cancel_local_terminal_gesture();
+                        self.notice =
+                            Some("Selection limit reached. Clear ranges with Esc.".into());
+                    }
+                } else if gesture.shift_extend {
+                    self.session.extend_terminal_selection(point);
+                } else {
+                    self.session
+                        .begin_terminal_selection_kind(point, owner == MouseOwner::LocalBlock);
+                }
                 cx.notify();
             }
             MouseOwner::Forward => {
@@ -232,7 +218,12 @@ impl KeaView {
             if gesture.owner != MouseOwner::Forward {
                 if let Some(point) = point {
                     self.update_local_gesture(&mut gesture, point);
-                    if !gesture.moved && !gesture.preserve_click && !gesture.explicit {
+                    // A plain click in a live child must not capture its next
+                    // Ctrl+C. Explicit and read-only views retain the anchor.
+                    if !gesture.moved
+                        && self.session.input_allowed()
+                        && !self.session.terminal_explicit_selection_active()
+                    {
                         self.session.clear_terminal_selection();
                     }
                 }
@@ -257,12 +248,8 @@ impl KeaView {
     }
 
     fn update_local_gesture(&mut self, gesture: &mut selection::Gesture, point: TerminalPoint) {
-        let first_move = !gesture.moved;
         if !gesture.moved_to(point) {
             return;
-        }
-        if first_move && gesture.potential_block {
-            self.session.set_terminal_selection_block(true);
         }
         self.session.update_terminal_selection(point);
     }
@@ -358,9 +345,6 @@ impl KeaView {
         ) {
             // A stationary viewport coordinate identifies different text after
             // scrolling. Do not mistake it for an unmoved initial press.
-            if !gesture.moved && gesture.potential_block {
-                self.session.set_terminal_selection_block(true);
-            }
             gesture.moved = true;
             self.session.update_terminal_selection(point);
             self.terminal_gesture = Some(gesture);

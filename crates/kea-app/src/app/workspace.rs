@@ -35,6 +35,7 @@ impl KeaView {
         let (completion_providers, provider_warning) = Providers::load();
         let notice = provider_warning.or(notice);
         let weak = cx.entity().downgrade();
+        let window_handle = std::cell::Cell::new(window.window_handle());
         let composer_keys = cx.intercept_keystrokes(move |event, window, cx| {
             let _ = weak.update(cx, |this, cx| this.composer_keystroke(event, window, cx));
         });
@@ -91,10 +92,12 @@ impl KeaView {
             this.logo_warmed_frames = 0;
             cx.notify();
         });
-        let pump = cx.spawn_in(window, async move |this, cx| loop {
+        let pump_window = window_handle.clone();
+        let pump = cx.spawn(async move |this, cx| loop {
             Timer::after(Duration::from_millis(16)).await;
-            let disconnected = cx
-                .update(|window, cx| {
+            let disconnected = pump_window
+                .get()
+                .update(cx, |_, window, cx| {
                     this.update(cx, |this, cx| {
                         let completion = this.completion_rx.as_ref().map(|rx| rx.try_recv());
                         match completion {
@@ -145,6 +148,11 @@ impl KeaView {
                             _ => {}
                         }
                         this.pump_session(cx);
+                        this.finish_native_insertion(window, cx);
+                        if let Some(error) = command_editor::take_recovery_error(cx) {
+                            this.warning = Some(format!("Draft recovery save failed: {error}"));
+                            cx.notify();
+                        }
                         this.autoscroll_terminal_selection(window, cx);
                         // History is written by a worker; surface its failure
                         // when it happens, not only at the next submission.
@@ -172,7 +180,7 @@ impl KeaView {
                     })
                     .is_err()
                 })
-                .unwrap_or(true);
+                .is_err();
             if disconnected {
                 break;
             }
@@ -180,13 +188,17 @@ impl KeaView {
         let show_blocks = settings.show_blocks;
         let composer_workflow =
             composer_workflow::ComposerWorkflow::new(editor.clone(), window, cx);
-        Self {
+        let recovery_id = command_editor::next_recovery_id();
+        let view = Self {
+            recovery_id,
             visible: true,
             session,
             document,
             shell_metadata: ShellMetadata::default(),
             input_context: InputContext::default(),
             bootstrap_file: None,
+            native_insertion: None,
+            pending_insertion: None,
             shell,
             keymap,
             settings,
@@ -234,11 +246,78 @@ impl KeaView {
             _composer_change: composer_change,
             _composer_keys: composer_keys,
             _pump: pump,
+            window_handle,
             _appearance: appearance,
             _filter_change: filter_change,
             _focus_lost: focus_lost,
             _memory_changed: memory_changed,
+        };
+        view
+    }
+
+    pub(super) fn rebind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.window_handle.set(window.window_handle());
+        self._focus_lost = cx.on_blur(&self.focus, window, |this, _, cx| {
+            this.session.terminal_selection_focus_lost();
+            this.dismiss_completion();
+            cx.notify();
+        });
+        self._appearance = cx.observe_window_appearance(window, |this, window, cx| {
+            rendering::apply_appearance(&this.settings, window, cx);
+            this.logo_warmed_frames = 0;
+            cx.notify();
+        });
+        self.reverse_search.update(cx, |search, cx| {
+            search.rebind_window(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn recovery_drafts(&self, cx: &App) -> Vec<(u64, String)> {
+        // Entity identity travels with the draft across moves and undo. Never
+        // retain a discarded editor (and its text history) for bookkeeping.
+        self.composer_workflow
+            .sections
+            .iter()
+            .map(|editor| {
+                (
+                    editor.entity_id().as_u64(),
+                    editor.read(cx).value().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    pub(super) fn save_recovery(&mut self, cx: &mut App) {
+        if command_editor::recovery_enabled(cx) {
+            command_editor::update_recovery(self.recovery_id, self.recovery_drafts(cx), cx);
         }
+    }
+
+    pub(super) fn restore_recovered(
+        &mut self,
+        groups: Vec<kea_app::editor::recovery::DraftGroup>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let drafts: Vec<_> = groups.into_iter().flat_map(|group| group.drafts).collect();
+        let Some((_, first)) = drafts.first() else {
+            return;
+        };
+        let first = first.clone();
+        self.editor.update(cx, |state, cx| {
+            state.set_value(first, window, cx);
+        });
+        let mut sections = vec![self.editor.clone()];
+        sections.extend(drafts.iter().skip(1).map(|(_, text)| {
+            command_editor::detached_draft(self.shell, &self.settings, text, window, cx)
+        }));
+        self.composer_workflow.replace_sections(sections, 0, cx);
+        self.notice = Some(
+            "Recovered unsent drafts. They are editable only; no receiver was restored or contacted."
+                .into(),
+        );
+        self.save_recovery(cx);
     }
 
     pub(super) fn result(&mut self, result: anyhow::Result<()>, cx: &mut Context<Self>) {

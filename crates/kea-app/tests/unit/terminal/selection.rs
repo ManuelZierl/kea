@@ -8,7 +8,11 @@ fn point(column: usize) -> TerminalPoint {
 
 #[test]
 fn edge_autoscroll_is_local_directional_and_bounded() {
-    for owner in [MouseOwner::LocalSimple, MouseOwner::LocalBlock] {
+    for owner in [
+        MouseOwner::LocalSimple,
+        MouseOwner::LocalBlock,
+        MouseOwner::LocalAdd,
+    ] {
         assert_eq!(edge_scroll_lines(owner, 0., 100., 10.), 1);
         assert_eq!(edge_scroll_lines(owner, 9., 100., 10.), 1);
         assert_eq!(edge_scroll_lines(owner, 10., 100., 10.), 0);
@@ -39,22 +43,22 @@ fn edge_autoscroll_is_local_directional_and_bounded() {
 #[test]
 fn local_shift_drag_freezes_without_overriding_forwarded_shift() {
     for owner in [MouseOwner::LocalSimple, MouseOwner::LocalBlock] {
-        assert!(local_shift_drag_freezes(true, owner));
-        assert!(!local_shift_drag_freezes(false, owner));
+        assert!(owner.freezes(true));
+        assert!(!owner.freezes(false));
     }
-    assert!(!local_shift_drag_freezes(true, MouseOwner::Forward));
+    assert!(!MouseOwner::Forward.freezes(true));
+    assert!(MouseOwner::LocalAdd.freezes(false));
 }
 
 #[test]
 fn ownership_and_drag_phase_are_latched_at_press() {
     assert_eq!(
-        mouse_owner(false, false, false, false, true),
+        mouse_owner(false, false, false, true, true, false),
         MouseOwner::LocalBlock
     );
-    let mut gesture = Gesture::new(point(1), MouseOwner::LocalBlock, false, false, false);
-    assert!(!gesture.block_on_first_move());
+    let mut gesture = Gesture::new(point(1), MouseOwner::LocalBlock, true, false, true);
+    assert!(!gesture.shift_extend, "a rectangle starts at its own press");
     assert!(gesture.moved_to(point(2)));
-    assert!(gesture.block_on_first_move());
     assert_eq!(gesture.owner, MouseOwner::LocalBlock);
     assert!(
         gesture.moved_to(point(1)),
@@ -71,16 +75,30 @@ fn reporting_override_and_explicit_entry_have_independent_ownership() {
             MouseOwner::LocalSimple
         };
         assert_eq!(
-            mouse_owner(true, true, false, false, alt),
+            mouse_owner(true, true, false, false, alt, false),
             MouseOwner::Forward
         );
-        assert_eq!(mouse_owner(true, true, false, true, alt), local);
+        assert_eq!(mouse_owner(true, true, false, true, alt, false), local);
+        assert_eq!(mouse_owner(true, false, false, true, alt, true), local);
         assert_eq!(
-            mouse_owner(true, false, false, true, alt),
+            mouse_owner(true, false, false, true, alt, false),
             MouseOwner::Forward
         );
-        assert_eq!(mouse_owner(true, false, true, false, alt), local);
-        assert_eq!(mouse_owner(false, false, false, false, alt), local);
+        let plain = if alt {
+            MouseOwner::LocalAdd
+        } else {
+            MouseOwner::LocalSimple
+        };
+        assert_eq!(mouse_owner(true, false, true, false, alt, false), plain);
+        assert_eq!(mouse_owner(false, false, false, false, alt, false), plain);
+        assert_eq!(
+            mouse_owner(true, true, false, false, alt, true),
+            MouseOwner::Forward
+        );
+        assert_eq!(
+            mouse_owner(false, true, false, false, alt, true),
+            MouseOwner::LocalAdd
+        );
     }
 }
 
@@ -94,20 +112,19 @@ fn local_pointer_policy_suppresses_reserved_hover() {
 
 #[test]
 fn explicit_and_shift_clicks_preserve_their_anchor() {
-    let explicit = Gesture::new(point(1), MouseOwner::LocalSimple, true, false, false);
+    let explicit = Gesture::new(point(1), MouseOwner::LocalSimple, false, false, true);
     assert!(!explicit.shift_extend);
-    let extended = Gesture::new(point(1), MouseOwner::LocalSimple, true, true, false);
+    let extended = Gesture::new(point(1), MouseOwner::LocalSimple, true, false, true);
     assert!(extended.shift_extend);
-    let implicit = Gesture::new(point(1), MouseOwner::LocalSimple, false, true, true);
-    assert!(implicit.preserve_click);
+    let fresh = Gesture::new(point(1), MouseOwner::LocalSimple, true, false, false);
+    assert!(!fresh.shift_extend);
 }
 
 #[test]
 fn ordinary_shift_extension_survives_freeze_but_ctrl_shift_starts_over() {
-    assert!(preserves_shift_selection(true, false, true, false));
-    assert!(preserves_shift_selection(true, false, false, true));
-    assert!(!preserves_shift_selection(true, true, true, true));
-    assert!(!preserves_shift_selection(false, false, true, true));
+    let start = |control| Gesture::new(point(1), MouseOwner::LocalSimple, true, control, true);
+    assert!(start(false).shift_extend);
+    assert!(!start(true).shift_extend);
 }
 
 #[test]
@@ -124,16 +141,27 @@ fn shift_click_keeps_existing_range_through_mouse_down_and_up() {
     let gesture = Gesture::new(
         point(5),
         MouseOwner::LocalSimple,
-        false,
         true,
+        false,
         session.terminal_has_selection(),
     );
     assert!(gesture.shift_extend);
-    assert!(gesture.preserve_click);
     session.freeze_display();
     session.extend_terminal_selection(point(5));
     assert_eq!(session.terminal_selection_text().as_deref(), Some("initia"));
     assert!(!session.is_history());
+    session.freeze_display();
+    session.extend_terminal_selection(point(1));
+    assert_eq!(session.terminal_selection_text().as_deref(), Some("in"));
+    assert!(session.add_terminal_selection(point(6)));
+    session.extend_terminal_selection(point(4));
+    assert_eq!(
+        session.terminal_selection_text().as_deref(),
+        Some("in\nial")
+    );
+    session.clear_terminal_selection();
+    session.go_live();
+    assert!(!session.terminal_local_selection_active());
 }
 
 #[test]
@@ -148,9 +176,9 @@ fn shift_drag_keeps_explicit_caret_anchor_without_child_or_history_effects() {
     let gesture = Gesture::new(
         point(4),
         MouseOwner::LocalSimple,
-        session.terminal_explicit_selection_active(),
         true,
-        session.terminal_has_selection(),
+        false,
+        session.terminal_local_selection_active(),
     );
     assert!(gesture.shift_extend);
     session.freeze_display();

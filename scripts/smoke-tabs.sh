@@ -88,6 +88,86 @@ kill -0 "$shell_pid"
 key ctrl+l
 xdotool type --clearmodifiers 'draft-B'
 assert_draft draft-B
+# Move this exact live shell out and back. A stale source subscription would
+# make the next Ctrl+Tab after the move act on the old window (or do nothing).
+original=$window
+smoke_click 265 17
+for _ in {1..60}; do
+  detached=$(xdotool search --onlyvisible --pid "$pid" --name '^Kea$' | grep -vx "$original" | tail -1 || true)
+  [[ -z "$detached" ]] || break
+  sleep .1
+done
+[[ -n "$detached" ]]
+window=$detached
+xdotool windowfocus --sync "$window"
+sleep .6
+printf sentinel | xclip -selection clipboard
+assert_draft draft-B
+kill -0 "$shell_pid"
+smoke_click 380 17
+for _ in {1..60}; do
+  if ! xdotool search --onlyvisible --pid "$pid" --name '^Kea$' | grep -qx "$detached"; then break; fi
+  sleep .1
+done
+[[ "$(xdotool search --onlyvisible --pid "$pid" --name '^Kea$')" == "$original" ]]
+window=$original
+xdotool windowfocus --sync "$window"
+sleep .4
+printf sentinel | xclip -selection clipboard
+assert_draft draft-B
+kill -0 "$shell_pid"
+echo 'Live shell and draft survived window transfer and return.'
+if [[ ${KEA_TEST_WINDOW_DRAG:-0} == 1 ]]; then
+  # Requires a 2300x900 X11 display with space for two non-overlapping windows.
+  xdotool windowmove "$window" 0 0
+  sleep .3
+  drag_tab() {
+    xdotool mousemove --window "$window" "$1" 51
+    sleep .2
+    xdotool mousedown 1
+    sleep .2
+    xdotool mousemove_relative -- 12 0
+    sleep .2
+    xdotool mousemove "$2" "$3"
+    sleep .3
+    if [[ ${4:-} == cancel ]]; then
+      xdotool windowfocus --sync "$window"
+      # --clearmodifiers also releases the held mouse button before Escape.
+      xdotool key Escape
+      sleep .2
+    fi
+    xdotool mouseup 1
+    sleep .7
+  }
+  drag_tab 161 1350 250 cancel
+  [[ "$(xdotool search --onlyvisible --pid "$pid" --name '^Kea$')" == "$original" ]]
+  drag_tab 161 20 51
+  smoke_click 44 51
+  assert_draft draft-B
+  drag_tab 44 240 51
+  smoke_click 46 51
+  assert_draft draft-A
+  smoke_click 161 51
+  assert_draft draft-B
+  drag_tab 161 1350 250
+  detached=$(xdotool search --onlyvisible --pid "$pid" --name '^Kea$' | grep -vx "$original" | tail -1)
+  [[ -n "$detached" ]]
+  window=$detached
+  xdotool windowmove "$window" 1150 0
+  xdotool windowfocus --sync "$window"
+  sleep .4
+  printf sentinel | xclip -selection clipboard
+  assert_draft draft-B
+  drag_tab 47 220 51
+  [[ "$(xdotool search --onlyvisible --pid "$pid" --name '^Kea$')" == "$original" ]]
+  window=$original
+  xdotool windowfocus --sync "$window"
+  sleep .4
+  printf sentinel | xclip -selection clipboard
+  assert_draft draft-B
+  kill -0 "$shell_pid"
+  echo 'Drag cancellation, detachment and cross-window drop passed.'
+fi
 key ctrl+Tab
 assert_draft draft-A
 # Only A's child receives this character; the other shell stays independent.
@@ -121,6 +201,14 @@ PY
 import -window "$window" smoke-artifacts/terminal-tabs.png
 # Confirmed close must dispose the child, not just hide a retained session view.
 key ctrl+Tab
+key ctrl+a
+xdotool type --clearmodifiers 'echo workspace-recall-B'
+key ctrl+Return
+sleep .5
+# Only the shell tab was submitted. Search after closing it from the other
+# tab, with history persistence disabled, then verify the raw PTY was untouched.
+smoke_click 160 51
+smoke_click 100 116
 confirm_close
 assert_draft draft-A
 for _ in $(seq 1 50); do
@@ -131,6 +219,12 @@ if kill -0 "$shell_pid" 2>/dev/null; then
   echo 'Closed terminal child is still alive' >&2
   exit 1
 fi
+key ctrl+a BackSpace ctrl+r
+sleep .5
+key Return
+assert_draft 'echo workspace-recall-B'
+[[ "$(cat smoke-artifacts/tab-a.bin)" == a ]]
+echo 'Session-only recall from the closed shell tab did not write to the other PTY.'
 # Closing the last terminal leaves usable chrome, including its shortcut focus.
 confirm_close
 key ctrl+shift+t

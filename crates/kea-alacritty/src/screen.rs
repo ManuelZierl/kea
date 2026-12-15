@@ -27,6 +27,8 @@ pub struct Screen {
     pub display_offset: usize,
     pub history_size: usize,
     pub local_caret: Option<(usize, usize)>,
+    pub local_anchor: Option<(usize, usize)>,
+    pub secondary_carets: Vec<(usize, usize)>,
     pub selection_invalidated: bool,
 }
 
@@ -84,6 +86,10 @@ impl Engine {
                     .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER),
                 selected: selection.is_some_and(|selection| {
                     selection.contains_cell(&indexed, cursor_point, cursor_shape)
+                }) || self.additional_selections.iter().any(|stored| {
+                    stored.range.is_some_and(|range| {
+                        range.contains_cell(&indexed, cursor_point, cursor_shape)
+                    })
                 }),
             });
         }
@@ -106,6 +112,26 @@ impl Engine {
                     })
                     .map(|point| (point.line, point.column.0))
             }),
+            local_anchor: self.selection_anchor.and_then(|point| {
+                alacritty_terminal::term::point_to_viewport(display_offset, point)
+                    .filter(|point| {
+                        point.line < usize::from(self.size.rows)
+                            && point.column.0 < usize::from(self.size.columns)
+                    })
+                    .map(|point| (point.line, point.column.0))
+            }),
+            secondary_carets: self
+                .additional_selections
+                .iter()
+                .filter_map(|range| {
+                    alacritty_terminal::term::point_to_viewport(display_offset, range.head)
+                        .filter(|point| {
+                            point.line < usize::from(self.size.rows)
+                                && point.column.0 < usize::from(self.size.columns)
+                        })
+                        .map(|point| (point.line, point.column.0))
+                })
+                .collect(),
             selection_invalidated: self.selection_invalidated,
         }
     }

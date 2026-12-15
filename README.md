@@ -67,6 +67,9 @@ cargo run --locked --release
 
 ### Try your first command
 
+See the [sample-data quickstart](docs/quickstart-demo.md) for a visual
+walkthrough of editing, submitting, recalling and switching surfaces.
+
 1. Open a fresh local shell. Click the **composer** below the terminal and type
    `echo hello`. Press **Ctrl+Enter** to submit.
 2. If Kea asks for confirmation, check which program is waiting above. Press

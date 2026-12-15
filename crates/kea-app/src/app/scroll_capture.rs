@@ -34,6 +34,11 @@ impl KeaView {
             cx.notify();
             return;
         }
+        if self.session.terminal_has_secondary_selections() {
+            self.notice = Some("Select a single area for scroll capture.".into());
+            cx.notify();
+            return;
+        }
         let screen = self.session.screen();
         let Some(region) = stitch::selected_region(&screen) else {
             self.notice = Some(

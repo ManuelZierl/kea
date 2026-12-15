@@ -129,3 +129,28 @@ fn preview_crosses_original_midpoints_in_both_directions() {
     assert_eq!(drag_slot(&widths, 2, 59.), Some(0));
     assert_eq!(drag_slot(&widths, 3, 10.), None);
 }
+
+#[test]
+fn external_preview_uses_destination_midpoints() {
+    let widths = [120., 40., 200.];
+    assert_eq!(drag_slot_external(&widths, 0.), Some(0));
+    assert_eq!(drag_slot_external(&widths, 60.), Some(1));
+    assert_eq!(drag_slot_external(&widths, 159.), Some(2));
+    assert_eq!(drag_slot_external(&widths, 360.), Some(3));
+}
+
+#[test]
+fn inserting_existing_tab_preserves_identity_and_destination_order() {
+    let mut tabs = Tabs::default();
+    let existing = tabs.insert("existing").unwrap();
+    let moved = TabId(existing.0 + 1000);
+    assert!(tabs.insert_existing(moved, "moved", 0).is_ok());
+    assert_eq!(
+        tabs.iter()
+            .map(|(id, value)| (id, *value))
+            .collect::<Vec<_>>(),
+        vec![(moved, "moved"), (existing, "existing")]
+    );
+    assert_eq!(tabs.active_id(), Some(moved));
+    assert!(tabs.insert_existing(moved, "duplicate", 0).is_err());
+}

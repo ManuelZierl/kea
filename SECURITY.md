@@ -5,9 +5,10 @@ older alpha releases do not have a separate maintenance commitment.
 
 ## Report a vulnerability
 
-Use [GitHub private vulnerability reporting](https://github.com/ManuelZierl/kea/security/advisories/new)
-when available. If it is unavailable, open an issue asking @ManuelZierl for a
-private security-reporting channel, without including vulnerability details.
+GitHub private vulnerability reporting was disabled when checked on 2026-12-14.
+If [private reporting](https://github.com/ManuelZierl/kea/security/advisories/new)
+is still unavailable, open an issue asking @ManuelZierl for a private channel,
+without including vulnerability details.
 Do not open a public issue containing exploit details or secrets.
 
 Include the affected version, platform, reproduction steps, expected security

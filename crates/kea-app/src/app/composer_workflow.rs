@@ -103,6 +103,8 @@ pub(super) struct ComposerWorkflow {
     pub move_open: bool,
     /// A draft moved here while this terminal tab was hidden; selected when shown.
     pub reveal: Option<Entity<InputState>>,
+    /// Transient order preview while dragging a draft tab.
+    pub draft_preview: Option<DraftPreview>,
     pub key_latch: KeyLatch,
     pub owned_keys: Vec<String>,
     scroll: ScrollHandle,
@@ -111,6 +113,8 @@ pub(super) struct ComposerWorkflow {
     redo: Vec<LayoutChange>,
     recommendations: Option<RecommendationCache>,
 }
+
+use super::tab_preview::TabPreview as DraftPreview;
 
 impl ComposerWorkflow {
     pub fn new(editor: Entity<InputState>, _: &mut Window, cx: &mut Context<KeaView>) -> Self {
@@ -122,6 +126,7 @@ impl ComposerWorkflow {
             menu: None,
             move_open: false,
             reveal: None,
+            draft_preview: None,
             key_latch: KeyLatch::default(),
             owned_keys: Vec::new(),
             scroll: ScrollHandle::new(),
@@ -130,6 +135,17 @@ impl ComposerWorkflow {
             redo: Vec::new(),
             recommendations: None,
         }
+    }
+
+    pub(super) fn replace_sections(
+        &mut self,
+        sections: Vec<Entity<InputState>>,
+        active: usize,
+        cx: &mut Context<KeaView>,
+    ) {
+        self.sections = sections;
+        self.active = active.min(self.sections.len().saturating_sub(1));
+        self.subscriptions = observe_sections(&self.sections, cx);
     }
 }
 
@@ -154,6 +170,9 @@ fn observe_sections(
                     }
                 }
                 if matches!(event, InputEvent::Change | InputEvent::Focus) {
+                    if matches!(event, InputEvent::Change) {
+                        this.save_recovery(cx);
+                    }
                     cx.notify();
                 }
             })

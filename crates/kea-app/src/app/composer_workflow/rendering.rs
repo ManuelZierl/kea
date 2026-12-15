@@ -70,7 +70,7 @@ impl KeaView {
             .min_w_0()
             .min_h_0();
         if sections.len() > 1 {
-            column = column.child(self.render_draft_tabs(&sections, active, cx));
+            column = column.child(self.render_draft_tabs(window, &sections, active, cx));
         }
         if self.composer_workflow.move_open && !self.draft_move_targets.is_empty() {
             column = column.child(self.render_draft_move_targets(cx));
@@ -118,11 +118,24 @@ impl KeaView {
     }
 
     fn render_draft_tabs(
-        &self,
+        &mut self,
+        window: &mut Window,
         sections: &[Entity<InputState>],
         active: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if !cx.has_active_drag()
+            || self
+                .composer_workflow
+                .draft_preview
+                .as_ref()
+                .is_some_and(|preview| preview.offsets.len() != sections.len())
+        {
+            self.composer_workflow.draft_preview = None;
+        }
+        if let Some(preview) = &mut self.composer_workflow.draft_preview {
+            preview.animate(&self.composer_workflow.scroll, window);
+        }
         let mut strip = div()
             .id("composer-sections")
             .flex()
@@ -130,12 +143,55 @@ impl KeaView {
             .items_center()
             .flex_shrink_0()
             .min_w_0()
-            .gap_1()
             .pb_1()
             .border_b_1()
             .border_color(cx.theme().border)
             .track_scroll(&self.composer_workflow.scroll)
-            .overflow_x_scroll();
+            .overflow_x_scroll()
+            .on_drag_move(
+                cx.listener(|this, event: &gpui::DragMoveEvent<DraftDrag>, _, cx| {
+                    let drag = event.drag(cx);
+                    if !event.bounds.contains(&event.event.position)
+                        || drag.order.as_ref() != this.composer_workflow.sections.as_slice()
+                    {
+                        this.composer_workflow.draft_preview = None;
+                        cx.notify();
+                        return;
+                    }
+                    let Some(widths) = (0..drag.order.len())
+                        .map(|index| {
+                            this.composer_workflow
+                                .scroll
+                                .bounds_for_item(index)
+                                .map(|bounds| f32::from(bounds.size.width))
+                        })
+                        .collect::<Option<Vec<_>>>()
+                    else {
+                        return;
+                    };
+                    let from = drag.from;
+                    let x = f32::from(
+                        event.event.position.x
+                            - event.bounds.origin.x
+                            - this.composer_workflow.scroll.offset().x,
+                    );
+                    let Some(to) = kea_app::tabs::drag_slot(&widths, from, x) else {
+                        return;
+                    };
+                    let preview = this
+                        .composer_workflow
+                        .draft_preview
+                        .get_or_insert_with(|| DraftPreview::new(from, widths));
+                    preview.to = to;
+                    cx.notify();
+                }),
+            )
+            .on_drop(cx.listener(|this, drag: &DraftDrag, window, cx| {
+                if let Some(preview) = this.composer_workflow.draft_preview.take() {
+                    this.reorder_draft(&drag.order, preview.from, preview.to, window, cx);
+                }
+                cx.notify();
+            }));
         let order: std::rc::Rc<[Entity<InputState>]> = sections.to_vec().into();
         for (index, editor) in sections.iter().enumerate() {
             let label = self.draft_tab_label(index, cx);
@@ -155,6 +211,14 @@ impl KeaView {
             let current = order.clone();
             let mut tab = div()
                 .id(("composer-section", editor.entity_id()))
+                .relative()
+                .when_some(
+                    self.composer_workflow.draft_preview.as_ref(),
+                    |tab, preview| {
+                        tab.left(px(preview.offsets[index]))
+                            .when(index == preview.from, |tab| tab.opacity(0.))
+                    },
+                )
                 .flex()
                 .flex_row()
                 .items_center()
@@ -180,9 +244,6 @@ impl KeaView {
                             };
                             edge.border_color(cx.theme().primary)
                         })
-                        .on_drop(cx.listener(move |this, drag: &DraftDrag, window, cx| {
-                            this.reorder_draft(&drag.order, drag.from, index, window, cx);
-                        }))
                         .child(
                             Button::new(("focus-composer-section", editor.entity_id()))
                                 .label(label)

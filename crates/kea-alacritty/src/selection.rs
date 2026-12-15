@@ -1,12 +1,14 @@
 use alacritty_terminal::{
     grid::Scroll,
-    index::{Column, Direction, Point as GridPoint, Side},
+    index::{Column, Direction, Line, Point as GridPoint, Side},
     selection::{Selection, SelectionType},
     term::{cell::LineLength, TermMode},
     vi_mode::{ViModeCursor, ViMotion},
 };
 
 use crate::Engine;
+
+const MAX_SELECTION_RANGES: usize = 64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TerminalPoint {
@@ -64,6 +66,7 @@ impl Engine {
         self.selection_explicit = false;
         self.selection_invalidated = false;
         self.selection_block = false;
+        self.additional_selections.clear();
     }
 
     pub fn local_selection_active(&self) -> bool {
@@ -97,6 +100,7 @@ impl Engine {
     }
 
     pub fn begin_selection_kind(&mut self, point: TerminalPoint, block: bool) {
+        self.additional_selections.clear();
         let point = self.grid_point(point);
         self.selection_anchor = Some(point);
         self.selection_head = Some(point);
@@ -129,6 +133,33 @@ impl Engine {
         self.selection_explicit = true;
         self.selection_invalidated = false;
         self.selection_block = false;
+        self.additional_selections.clear();
+    }
+
+    /// Add an independent range without replacing the existing ranges.
+    pub fn add_selection_range(&mut self, point: TerminalPoint) -> bool {
+        if self.additional_selections.len() + usize::from(self.selection_head.is_some())
+            >= MAX_SELECTION_RANGES
+        {
+            return false;
+        }
+        // Keep Alacritty's native selection as the moving range. Earlier
+        // ranges need only grid coordinates on the immutable projection.
+        if let Some(head) = self.selection_head {
+            let range = self
+                .terminal
+                .selection
+                .as_ref()
+                .and_then(|s| s.to_range(&self.terminal));
+            self.additional_selections
+                .push(crate::engine::StoredSelection { head, range });
+        }
+        self.terminal.selection = None;
+        self.selection_anchor = None;
+        self.selection_head = Some(self.grid_point(point));
+        self.selection_block = false;
+        self.selection_invalidated = false;
+        true
     }
 
     pub fn selection_focus_lost(&mut self) {
@@ -144,7 +175,14 @@ impl Engine {
         let Some(current) = self.selection_head else {
             return;
         };
-        let had_range = self.has_selection();
+        if !extend {
+            self.additional_selections.clear();
+        }
+        let had_range = self
+            .terminal
+            .selection
+            .as_ref()
+            .is_some_and(|s| !s.is_empty());
         if !extend && had_range && matches!(motion, SelectionMotion::Left | SelectionMotion::Right)
         {
             let range = self
@@ -191,15 +229,76 @@ impl Engine {
     }
 
     pub fn selection_text(&self) -> Option<String> {
-        self.terminal
-            .selection_to_string()
-            .filter(|text| !text.is_empty())
+        if !self.has_secondary_selections() {
+            return self
+                .terminal
+                .selection_to_string()
+                .filter(|s| !s.is_empty());
+        }
+        let active = self
+            .terminal
+            .selection
+            .as_ref()
+            .and_then(|s| s.to_range(&self.terminal));
+        let mut spans = Vec::new();
+        for range in self
+            .additional_selections
+            .iter()
+            .filter_map(|s| s.range)
+            .chain(active)
+        {
+            if range.is_block {
+                for line in range.start.line.0..=range.end.line.0 {
+                    spans.push((
+                        GridPoint::new(Line(line), range.start.column),
+                        GridPoint::new(Line(line), range.end.column),
+                        true,
+                    ));
+                }
+            } else {
+                spans.push((range.start, range.end, false));
+            }
+        }
+        for (start, end, _) in &mut spans {
+            *start = self.terminal.expand_wide(*start, Direction::Left);
+            *end = self.terminal.expand_wide(*end, Direction::Right);
+        }
+        spans.sort_unstable();
+        let mut spans = spans.into_iter().peekable();
+        let mut parts = Vec::new();
+        while let Some((start, mut end, mut block)) = spans.next() {
+            while let Some(&(next, last, rectangle)) = spans.peek() {
+                if next > end && !(next.line == end.line && next.column == end.column + 1) {
+                    break;
+                }
+                end = end.max(last);
+                block &= rectangle;
+                spans.next();
+            }
+            let text = self.terminal.bounds_to_string(start, end);
+            if block {
+                parts.push(text.trim_end().to_owned());
+            } else if !text.is_empty() {
+                parts.push(text);
+            }
+        }
+        let text = parts.join("\n");
+        (!text.is_empty()).then_some(text)
+    }
+
+    pub fn has_secondary_selections(&self) -> bool {
+        !self.additional_selections.is_empty()
     }
 
     pub fn has_selection(&self) -> bool {
-        self.terminal.selection.as_ref().is_some_and(|selection| {
+        let native = self.terminal.selection.as_ref().is_some_and(|selection| {
             !selection.is_empty() && selection.to_range(&self.terminal).is_some()
-        })
+        });
+        native
+            || self
+                .additional_selections
+                .iter()
+                .any(|range| range.range.is_some())
     }
 
     fn apply_selection(&mut self) {
@@ -301,7 +400,8 @@ impl Engine {
         self.terminal.selection_to_string()
     }
 
-    fn invalidate_selection(&mut self) {
+    pub(crate) fn invalidate_selection(&mut self) {
+        self.additional_selections.clear();
         self.terminal.selection = None;
         self.selection_anchor = None;
         self.selection_head = Some(self.grid_point(TerminalPoint { row: 0, column: 0 }));

@@ -132,12 +132,18 @@ selection:
 | Gesture | Result |
 |---|---|
 | Left-drag | simple Kea selection |
-| Alt+Left-drag | block (column) Kea selection |
+| Alt+click / Alt+drag | add a caret / independent linear range in a frozen view |
+| Shift+Alt+drag | replace the selection with a new rectangle |
 | Shift+click with an existing Kea selection | extend from its original anchor |
-| Click without a drag | clear the Kea selection and local caret |
+| Click without a drag | clear ranges; retain an anchor in explicit and read-only views |
 
-Alt changes the selection shape only when a range is created by dragging. An
-Alt+click without movement follows the ordinary local click rule.
+Where a window manager takes Alt, use Ctrl+click or Ctrl+drag to add locally.
+Ctrl+Shift remains the forced local escape. Plain Shift extends only the
+active range, preserving its shape and the other ranges. A dot marks the
+fixed anchor; the brighter vertical line marks the moving head. Dimmer
+lines mark secondary heads. Copy skips empty carets and joins disjoint
+selections in grid order with a newline, without duplicating overlaps.
+Scroll capture requires a single region.
 
 For a local drag, holding the pointer in the first/last terminal row or beyond
 its vertical edge scrolls retained output and extends the range while the
@@ -172,23 +178,20 @@ forwarding when an application needs that gesture.
 
 Kea must claim the Shift-modified press before it can safely own a later drag.
 Therefore a Shift+click without movement is local too: it extends an existing
-Kea selection or clears a fresh zero-length selection, and the child receives
-no click. Ctrl does not change a Shift-owned gesture. Alt chooses block shape
-only if the gesture becomes a drag; a Shift+Alt click extends the existing
-selection using its existing type or clears a fresh zero-length selection.
+Kea selection or places a fresh anchor, and the child receives no click.
+Ctrl+Shift starts over; Shift+Alt starts a rectangle at the press.
 
 ### 3.3 Explicit local selection
 
 While **Select terminal text** is active, left-drag is local even if the child
-has requested mouse reporting. Alt+Left-drag creates a block selection. The
+has requested mouse reporting. Alt+Left-drag adds a linear selection. The
 action is the modifier-free fallback when Shift+drag is unavailable, disabled,
 or difficult to perform.
 
 A local click places the local caret and keeps the explicit interaction active;
 Shift+click extends from its anchor. This gives precise endpoints without
 requiring a continuous drag. A drag remains the direct range-selection path.
-Alt changes a dragged range to block shape but has no effect on a no-motion
-click.
+Shift+Alt starts a new block rather than extending the previous range.
 
 The action focuses the terminal and places a visible local caret at the
 application cursor when that cursor is visible. Otherwise it uses the first
@@ -335,7 +338,7 @@ shift_mouse_selects_locally = true
 When set to `false` and child mouse reporting is active:
 
 - Shift+press/drag/release is forwarded with the Shift modifier encoded;
-- Shift+Alt and Shift+Ctrl combinations are also forwarded;
+- Shift+Alt is also forwarded, but Ctrl+Shift always forces local selection;
 - Kea does not begin or extend a local selection from those gestures; and
 - **Select terminal text** remains available for explicit local selection.
 
@@ -400,8 +403,7 @@ without claiming web-content conformance for the desktop terminal host.
 - Do not infer a TUI selection from rendered highlights.
 - Do not automatically enter a persistent all-input-suppressed reading mode.
 - Do not use Ctrl+drag or Alt+drag as the universal reporting override; both
-  have established child/application uses, and Alt remains Kea's block
-  selection modifier after local ownership is established.
+  have established child/application uses.
 
 ## 8. Product and architecture invariants
 
@@ -438,7 +440,7 @@ without claiming web-content conformance for the desktop terminal host.
 
 Cover mouse-reporting off/on, Shift override true/false, simple/block
 modifiers, explicit local selection, and ownership fixed at press. Assert each
-decision as `LocalSimple`, `LocalBlock`, or `Forward`, without shell readiness
+decision as `LocalSimple`, `LocalAdd`, `LocalBlock`, or `Forward`, without shell readiness
 or application-name inputs. Include Alt+click, Shift+Alt+click, and modifiers
 changing after the initial press.
 

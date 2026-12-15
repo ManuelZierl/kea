@@ -33,6 +33,7 @@ impl KeaView {
             SettingsChange::ShowBlocks(value) => self.settings.show_blocks = value,
             SettingsChange::PersistHistory(value) => self.settings.persist_history = value,
             SettingsChange::HistoryPersistence(value) => self.settings.history_persistence = value,
+            SettingsChange::DraftRecovery(value) => self.settings.draft_recovery = value,
             SettingsChange::ShiftMouseSelectsLocally(value) => {
                 self.settings.shift_mouse_selects_locally = value
             }
@@ -65,6 +66,7 @@ impl KeaView {
                 change,
                 SettingsChange::PersistHistory(_)
                     | SettingsChange::HistoryPersistence(_)
+                    | SettingsChange::DraftRecovery(_)
                     | SettingsChange::CheckForUpdates(_)
             ) {
                 format!(

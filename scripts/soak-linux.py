@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import signal
 import select
 import subprocess as sp
 import sys
@@ -43,13 +44,17 @@ def sample(pid, root):
 
 def drive(binary, duration, interval):
     def x(*args):
-        return sp.check_output(["xdotool", *args], text=True, timeout=35 if args[0] == "search" else 5).strip()
+        return sp.check_output(
+            ["xdotool", *args],
+            text=True,
+            timeout=.5 if args[0] == "search" else 5,
+        ).strip()
 
     def key(*chords):
         for chord in chords:
             if x("getwindowfocus") != window:
                 raise RuntimeError("lost focus")
-            x("key", "--clearmodifiers", chord)
+            x("key", "--clearmodifiers", "--delay", "50", chord)
             time.sleep(.2)
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -61,12 +66,52 @@ def drive(binary, duration, interval):
                    DISPLAY=os.environ["DISPLAY"], XAUTHORITY=os.environ["XAUTHORITY"],
                    XDG_RUNTIME_DIR=tmp, KEA_SETTINGS=str(root / "settings"),
                    KEA_KEYBINDINGS=str(root / "keys"), KEA_MEMORY_DIR=str(root / "memory"),
-                   LANG="C.UTF-8")
-        app = sp.Popen([binary, "--direct", "--", sys.executable, str(SCRIPT),
-                        "--fixture", "--seconds", str(duration), "--interval", str(interval)],
-                       env=env, stdin=sp.DEVNULL, stdout=sp.DEVNULL)
+                   LANG="C.UTF-8", MESA_VK_WSI_FORCE_SW="1", LIBGL_ALWAYS_SOFTWARE="1")
+        for name in ("VK_ICD_FILENAMES", "VK_DRIVER_FILES"):
+            if name in os.environ:
+                env[name] = os.environ[name]
+        app_log = (root / "kea.log").open("w")
+        app = sp.Popen(
+            [
+                binary,
+                "--direct",
+                "--",
+                sys.executable,
+                str(SCRIPT),
+                "--fixture",
+                "--seconds",
+                str(duration),
+                "--interval",
+                str(interval),
+            ],
+            env=env,
+            stdin=sp.DEVNULL,
+            stdout=sp.DEVNULL,
+            stderr=app_log,
+            start_new_session=True,
+        )
         try:
-            window = x("search", "--sync", "--onlyvisible", "--name", "^Kea$").splitlines()[0]
+            deadline = time.monotonic() + 10
+            window = ""
+            while not window and time.monotonic() < deadline:
+                if app.poll() is not None:
+                    app_log.flush()
+                    raise RuntimeError(
+                        f"Kea exited during startup: {(root / 'kea.log').read_text()}"
+                    )
+                try:
+                    window = x("search", "--onlyvisible", "--name", "^Kea$")
+                except (sp.CalledProcessError, sp.TimeoutExpired):
+                    pass
+                if not window:
+                    time.sleep(.2)
+            if not window:
+                app_log.flush()
+                diagnostic = (root / "kea.log").read_text()
+                raise RuntimeError(
+                    f"Kea window did not appear; stderr:\n{diagnostic or '(empty)'}"
+                )
+            window = window.splitlines()[0]
             x("windowfocus", "--sync", window)
             time.sleep(1)
             key("ctrl+l")
@@ -92,7 +137,6 @@ def drive(binary, duration, interval):
                     raise RuntimeError(f"draft identity mismatch at cycle {cycle}")
                 latency = time.monotonic() - before
                 key("End", "F6", "75", "ctrl+Tab")
-                time.sleep(min(5, duration))
                 now = time.monotonic()
                 current = sample(app.pid, root)
                 cpu = (current["cpu_seconds"] - previous["cpu_seconds"]) / (now - last)
@@ -100,14 +144,24 @@ def drive(binary, duration, interval):
                                       copy_roundtrip_s=latency, cycle=cycle)), flush=True)
                 previous, last = current, now
                 cycle += 1
+                time.sleep(min(interval, max(0, duration - (now - start))))
         finally:
-            app.terminate()
             try:
-                app.wait(timeout=10)
-            except sp.TimeoutExpired:
-                app.kill()
-                app.wait()
-                raise
+                try:
+                    os.killpg(app.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    app.wait(timeout=10)
+                except sp.TimeoutExpired:
+                    try:
+                        os.killpg(app.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    app.wait()
+                    raise
+            finally:
+                app_log.close()
 
 
 if __name__ == "__main__":
@@ -117,6 +171,11 @@ if __name__ == "__main__":
     parser.add_argument("--binary", type=Path, default=Path("target/release/kea"))
     parser.add_argument("--fixture", action="store_true")
     parser.add_argument("--isolated", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--report",
+        type=Path,
+        help="write the run header and JSONL samples to this file",
+    )
     args = parser.parse_args()
     if args.seconds <= 0 or args.interval <= 0:
         parser.error("duration and interval must be positive")
@@ -125,7 +184,30 @@ if __name__ == "__main__":
     elif args.isolated:
         drive(args.binary.resolve(), args.seconds, args.interval)
     else:
-        print(json.dumps(dict(commit=sp.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
-                              os=platform.platform(), cpus=os.cpu_count(), seconds=args.seconds,
-                              burst_interval=args.interval)), flush=True)
-        sp.run(["xvfb-run", "-a", sys.executable, str(SCRIPT), "--isolated", *sys.argv[1:]], check=True)
+        header = dict(
+            commit=sp.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+            os=platform.platform(),
+            cpus=os.cpu_count(),
+            seconds=args.seconds,
+            burst_interval=args.interval,
+            binary=str(args.binary.resolve()),
+        )
+        report = args.report.open("w") if args.report else sys.stdout
+        try:
+            print(json.dumps(header), file=report, flush=True)
+            child_args = [
+                sys.executable,
+                str(SCRIPT),
+                "--isolated",
+                "--binary",
+                str(args.binary),
+                "--seconds",
+                str(args.seconds),
+                "--interval",
+                str(args.interval),
+            ]
+            sp.run(["xvfb-run", "-a", "-s", "-screen 0 1280x900x24 +extension DRI3",
+                    *child_args], check=True, stdout=report)
+        finally:
+            if args.report:
+                report.close()

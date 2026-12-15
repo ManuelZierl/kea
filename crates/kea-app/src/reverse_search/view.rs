@@ -9,8 +9,8 @@ use crate::{
     reverse_search::{summary, Entry, Hit, InputKind, MAX_RESULTS},
 };
 use gpui::{
-    anchored, deferred, div, prelude::*, px, App, ClipboardItem, Context, Corner, Entity,
-    EntityInputHandler, FocusHandle, FontWeight, KeyBinding, MouseMoveEvent, Pixels, Point,
+    anchored, deferred, div, prelude::*, px, AnyWindowHandle, App, ClipboardItem, Context, Corner,
+    Entity, EntityInputHandler, FocusHandle, FontWeight, KeyBinding, MouseMoveEvent, Pixels, Point,
     ScrollDelta, ScrollWheelEvent, Subscription, Task, Timer, Window,
 };
 use gpui_component::{
@@ -20,7 +20,7 @@ use gpui_component::{
     ActiveTheme, Sizable as _,
 };
 use serde::Deserialize;
-use std::{sync::mpsc::TryRecvError, time::Duration};
+use std::{cell::Cell, sync::mpsc::TryRecvError, time::Duration};
 
 const PAGE_SIZE: usize = 6;
 
@@ -138,6 +138,7 @@ pub struct ReverseSearchView {
     wheel_remainder: f32,
     _query_change: Subscription,
     _pump: Task<()>,
+    window_handle: Cell<AnyWindowHandle>,
 }
 
 #[derive(Default)]
@@ -183,10 +184,15 @@ impl ReverseSearchView {
                 cx.notify();
             }
         });
-        let pump = cx.spawn_in(window, async move |this, cx| loop {
+        let window_handle = Cell::new(window.window_handle());
+        let pump_window = window_handle.clone();
+        let pump = cx.spawn(async move |this, cx| loop {
             Timer::after(Duration::from_millis(30)).await;
-            let ended = cx
-                .update(|window, cx| this.update(cx, |this, cx| this.poll(window, cx)))
+            let ended = pump_window
+                .get()
+                .update(cx, |_, window, cx| {
+                    this.update(cx, |this, cx| this.poll(window, cx))
+                })
                 .map_or(true, |result| result.is_err());
             if ended {
                 break;
@@ -221,7 +227,12 @@ impl ReverseSearchView {
             wheel_remainder: 0.,
             _query_change: query_change,
             _pump: pump,
+            window_handle,
         }
+    }
+
+    pub fn rebind_window(&mut self, window: &mut Window, _: &mut Context<Self>) {
+        self.window_handle.set(window.window_handle());
     }
 
     /// Host calls this when rendering. A replacement draft or replay transition

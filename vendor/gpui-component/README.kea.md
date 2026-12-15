@@ -13,6 +13,11 @@ Kea carries these local changes:
   retained Settings fields receive typed text after a direct click.
 - `src/input/element.rs`: cursor tracking waits for a positive horizontal text
   viewport instead of scrolling values out of view during zero-width layout.
+- `src/input/state.rs` and `src/input/element.rs`: additive Alt-click/drag
+  ranges are retained and rendered in the native input. Copy normalizes them
+  in document order. Code editors also support Shift+Alt column ranges and
+  multi-caret replacement as one native undo step. Platform preedit owns
+  one marked range and ends additive selection.
 - `src/window_border.rs`: resize hit-testing uses the current viewport and
   ignores tiled edges, rather than using maximized/fullscreen restore bounds.
 

@@ -98,6 +98,7 @@ pub enum InputEvent {
 }
 
 pub(super) const CONTEXT: &str = "Input";
+const MAX_SELECTIONS: usize = 128;
 
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([
@@ -271,6 +272,11 @@ pub struct InputState {
     /// - "Hello 世界💝" = 16
     /// - "💝" = 4
     pub(super) selected_range: Selection,
+    /// Additional ranges created by Alt-click/drag. The primary range remains
+    /// the platform caret/IME range; these are kept in document byte offsets.
+    pub(super) secondary_ranges: Vec<Selection>,
+    pub(super) selection_anchor: Option<Position>,
+    pub(super) rectangular_selecting: bool,
     pub(super) search_panel: Option<Entity<SearchPanel>>,
     pub(super) searchable: bool,
     /// Range for save the selected word, use to keep word range when drag move.
@@ -373,6 +379,9 @@ impl InputState {
             blink_cursor,
             history,
             selected_range: Selection::default(),
+            secondary_ranges: Vec::new(),
+            selection_anchor: None,
+            rectangular_selecting: false,
             search_panel: None,
             searchable: false,
             selected_word_range: None,
@@ -615,6 +624,7 @@ impl InputState {
         } else {
             self.selected_range.clear();
         }
+        self.secondary_ranges.clear();
 
         if self.mode.is_code_editor() {
             self._pending_update = true;
@@ -788,6 +798,122 @@ impl InputState {
         SharedString::new(self.text.to_string())
     }
 
+    /// Returns the primary range followed by additive ranges.
+    pub fn selected_ranges(&self) -> Vec<Range<usize>> {
+        std::iter::once(Range::from(self.selected_range))
+            .chain(self.secondary_ranges.iter().copied().map(Range::from))
+            .collect()
+    }
+
+    /// Logical anchor/head offsets for the active range followed by secondary
+    /// carets. Consumers can render these without inferring direction from
+    /// screen position.
+    pub fn selection_markers(&self) -> Vec<(usize, usize)> {
+        let primary_anchor = if self.selection_reversed {
+            self.selected_range.end
+        } else {
+            self.selected_range.start
+        };
+        let mut markers = vec![(primary_anchor, self.cursor())];
+        markers.extend(
+            self.secondary_ranges
+                .iter()
+                .map(|range| (range.start, range.end)),
+        );
+        markers
+    }
+
+    /// True when an Alt-created range or caret is present.
+    pub fn has_multiple_selections(&self) -> bool {
+        !self.secondary_ranges.is_empty()
+    }
+
+    /// Returns non-empty selected text in document order. Overlapping ranges
+    /// are merged; disjoint ranges remain separate for the caller to join.
+    pub fn selected_texts(&self) -> Vec<String> {
+        let mut ranges: Vec<Range<usize>> = self
+            .selected_ranges()
+            .into_iter()
+            .filter_map(|range| {
+                let start = range.start.min(range.end);
+                let end = range.start.max(range.end);
+                (start != end).then_some(start..end)
+            })
+            .collect();
+        ranges.sort_by_key(|range| (range.start, range.end));
+        let mut merged: Vec<Range<usize>> = Vec::new();
+        for range in ranges {
+            if let Some(last) = merged.last_mut() {
+                if range.start <= last.end {
+                    last.end = last.end.max(range.end);
+                    continue;
+                }
+            }
+            merged.push(range);
+        }
+        merged
+            .into_iter()
+            .map(|range| self.text.slice(range).to_string())
+            .collect()
+    }
+
+    /// Drop additive ranges while retaining the active primary caret/range.
+    pub fn clear_multiple_selections(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.secondary_ranges.clear();
+        cx.notify();
+    }
+
+    /// Add a range using the same primary/secondary ownership as Alt-drag.
+    /// The range is clipped to the current UTF-8 document boundaries.
+    pub fn add_selection(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        if !self.supports_multiple_selections() || self.secondary_ranges.len() + 1 >= MAX_SELECTIONS
+        {
+            return;
+        }
+        let clipped = Selection::new(
+            self.text.clip_offset(range.start, Bias::Left),
+            self.text.clip_offset(range.end, Bias::Right),
+        );
+        if !self.selected_range.is_empty() || self.has_multiple_selections() {
+            self.secondary_ranges.push(self.selected_range);
+        }
+        self.selected_range = clipped;
+        self.selection_reversed = false;
+        cx.notify();
+    }
+
+    fn supports_multiple_selections(&self) -> bool {
+        self.mode.is_code_editor()
+            && !self.masked
+            && self.mask_pattern.is_none()
+            && self.ime_marked_range.is_none()
+    }
+
+    fn set_rectangular_selection(&mut self, anchor: Position, head: Position) {
+        let first_line = anchor.line.min(head.line);
+        let last_line = anchor.line.max(head.line);
+        let first_column = anchor.character.min(head.character);
+        let last_column = anchor.character.max(head.character);
+        let mut ranges = Vec::new();
+        for line in (first_line..=last_line).take(MAX_SELECTIONS) {
+            let start = self
+                .text
+                .position_to_offset(&Position::new(line, first_column));
+            let end = self
+                .text
+                .position_to_offset(&Position::new(line, last_column));
+            ranges.push(Selection::new(start.min(end), start.max(end)));
+        }
+        let active = if head.line < anchor.line {
+            0
+        } else {
+            ranges.len() - 1
+        };
+        self.selected_range = ranges.remove(active);
+        self.selection_reversed = head.character < anchor.character;
+        self.secondary_ranges = ranges;
+    }
+
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub fn scroll_offset_for_test(&self) -> Point<Pixels> {
@@ -860,6 +986,7 @@ impl InputState {
     }
 
     pub(super) fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        self.secondary_ranges.clear();
         self.selected_range = (0..self.text.len()).into();
         cx.notify();
     }
@@ -1035,6 +1162,10 @@ impl InputState {
     }
 
     pub(super) fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_multiple_selections() && !self.disabled {
+            self.delete_at_carets(true, window, cx);
+            return;
+        }
         if self.selected_range.is_empty() {
             self.select_to(self.previous_boundary(self.cursor()), cx)
         }
@@ -1043,6 +1174,10 @@ impl InputState {
     }
 
     pub(super) fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_multiple_selections() && !self.disabled {
+            self.delete_at_carets(false, window, cx);
+            return;
+        }
         if self.selected_range.is_empty() {
             self.select_to(self.next_boundary(self.cursor()), cx)
         }
@@ -1201,6 +1336,12 @@ impl InputState {
             return self.clean(window, cx);
         }
 
+        if !self.secondary_ranges.is_empty() {
+            self.secondary_ranges.clear();
+            cx.notify();
+            return;
+        }
+
         cx.propagate();
     }
 
@@ -1225,13 +1366,19 @@ impl InputState {
 
         self.selecting = true;
         let offset = self.index_for_mouse_position(event.position);
+        let position = self.text.offset_to_position(offset);
 
         if self.handle_click_hover_definition(event, offset, window, cx) {
             return;
         }
 
         // Double click to select word
-        if event.button == MouseButton::Left && event.click_count == 2 {
+        if event.button == MouseButton::Left
+            && event.click_count == 2
+            && !event.modifiers.alt
+            && !event.modifiers.shift
+        {
+            self.secondary_ranges.clear();
             self.select_word(offset, window, cx);
             return;
         }
@@ -1242,9 +1389,24 @@ impl InputState {
             return;
         }
 
-        if event.modifiers.shift {
+        if event.modifiers.alt && self.supports_multiple_selections() {
+            if event.modifiers.shift {
+                self.secondary_ranges.clear();
+            } else if self.secondary_ranges.len() + 1 < MAX_SELECTIONS {
+                self.secondary_ranges.push(self.selected_range);
+            } else {
+                self.selecting = false;
+                return;
+            }
+            self.selection_anchor = Some(position);
+            self.rectangular_selecting = event.modifiers.shift;
+            self.selected_range = (offset..offset).into();
+            self.selection_reversed = false;
+            cx.notify();
+        } else if event.modifiers.shift {
             self.select_to(offset, cx);
         } else {
+            self.secondary_ranges.clear();
             self.move_to(offset, None, cx)
         }
     }
@@ -1259,6 +1421,8 @@ impl InputState {
             self.selection_reversed = false;
         }
         self.selecting = false;
+        self.selection_anchor = None;
+        self.rectangular_selecting = false;
         self.selected_word_range = None;
     }
 
@@ -1435,15 +1599,20 @@ impl InputState {
     }
 
     pub(super) fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_range.is_empty() {
+        let selected = self.selected_texts();
+        if selected.is_empty() {
             return;
         }
 
-        let selected_text = self.text.slice(self.selected_range).to_string();
-        cx.write_to_clipboard(ClipboardItem::new_string(selected_text));
+        cx.write_to_clipboard(ClipboardItem::new_string(selected.join("\n")));
     }
 
     pub(super) fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_multiple_selections() {
+            self.copy(&Copy, window, cx);
+            self.replace_text_in_range_silent(None, "", window, cx);
+            return;
+        }
         if self.selected_range.is_empty() {
             return;
         }
@@ -1650,6 +1819,7 @@ impl InputState {
 
     /// Unselects the currently selected text.
     pub fn unselect(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.secondary_ranges.clear();
         let offset = self.cursor();
         self.selected_range = (offset..offset).into();
         cx.notify()
@@ -1766,6 +1936,13 @@ impl InputState {
         }
 
         let offset = self.index_for_mouse_position(event.position);
+        if self.rectangular_selecting {
+            if let Some(anchor) = self.selection_anchor {
+                self.set_rectangular_selection(anchor, self.text.offset_to_position(offset));
+                cx.notify();
+            }
+            return;
+        }
         self.select_to(offset, cx);
     }
 
@@ -1908,6 +2085,92 @@ impl InputState {
         self.replace_text_in_range(range_utf16, new_text, window, cx);
         self.silent_replace_text = false;
     }
+
+    fn delete_at_carets(&mut self, backwards: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.text.to_string();
+        let boundaries: Vec<_> = text
+            .grapheme_indices(true)
+            .map(|(i, _)| i)
+            .chain(std::iter::once(text.len()))
+            .collect();
+        for range in self
+            .secondary_ranges
+            .iter_mut()
+            .chain(std::iter::once(&mut self.selected_range))
+        {
+            if range.is_empty() {
+                let i = boundaries.partition_point(|&b| b < range.start);
+                if backwards {
+                    range.start = boundaries[i.saturating_sub(1)];
+                } else {
+                    range.end = boundaries[(i + 1).min(boundaries.len() - 1)];
+                }
+            }
+        }
+        self.replace_multiple_ranges("", window, cx);
+    }
+
+    fn replace_multiple_ranges(
+        &mut self,
+        new_text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut ranges: Vec<Range<usize>> = self
+            .selected_ranges()
+            .into_iter()
+            .map(|range| range.start.min(range.end)..range.start.max(range.end))
+            .collect();
+        ranges.sort_by_key(|range| (range.start, range.end));
+        ranges.dedup_by(|a, b| a.start == b.start && a.end == b.end);
+        let mut merged: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
+        for range in ranges {
+            if let Some(last) = merged.last_mut() {
+                if range.start <= last.end {
+                    last.end = last.end.max(range.end);
+                    continue;
+                }
+            }
+            merged.push(range);
+        }
+        let ranges = merged;
+        let Some(span_start) = ranges.first().map(|range| range.start) else {
+            return;
+        };
+        let span_end = ranges
+            .iter()
+            .map(|range| range.end)
+            .max()
+            .unwrap_or(span_start);
+        let active_start = self.selected_range.start;
+        let mut active = 0;
+        let mut replacement = String::new();
+        let mut cursor = span_start;
+        let mut carets = Vec::with_capacity(ranges.len());
+        for range in &ranges {
+            replacement.push_str(&self.text.slice(cursor..range.start).to_string());
+            replacement.push_str(new_text);
+            if range.start <= active_start && active_start <= range.end {
+                active = carets.len();
+            }
+            carets.push(span_start + replacement.len());
+            cursor = range.end;
+        }
+        // One explicit UTF-16 replacement reuses the ordinary transaction,
+        // including diagnostics, the wrapper, history, and change notification.
+        let span = self.range_to_utf16(&(span_start..span_end));
+        self.history.end_grouping();
+        self.replace_text_in_range_silent(Some(span), &replacement, window, cx);
+        let active = carets.remove(active);
+        self.secondary_ranges = carets
+            .into_iter()
+            .take(MAX_SELECTIONS - 1)
+            .map(|offset| Selection::new(offset, offset))
+            .collect();
+        self.selected_range = Selection::new(active, active);
+        self.selection_reversed = false;
+        self.update_preferred_column();
+    }
 }
 
 impl EntityInputHandler for InputState {
@@ -1962,6 +2225,13 @@ impl EntityInputHandler for InputState {
         if self.disabled {
             return;
         }
+        if self.has_multiple_selections()
+            && range_utf16.is_none()
+            && self.supports_multiple_selections()
+        {
+            self.replace_multiple_ranges(new_text, window, cx);
+            return;
+        }
 
         self.pause_blink_cursor(cx);
 
@@ -2007,6 +2277,7 @@ impl EntityInputHandler for InputState {
             .update_highlighter(&range, &self.text, &new_text, true, cx);
         self.lsp.update(&self.text, window, cx);
         self.selected_range = (new_offset..new_offset).into();
+        self.secondary_ranges.clear();
         self.ime_marked_range.take();
         self.update_preferred_column();
         self.update_search(cx);
@@ -2030,6 +2301,9 @@ impl EntityInputHandler for InputState {
         if self.disabled {
             return;
         }
+        // The platform owns a single marked range. End additive selection
+        // before preedit; never commit intermediate candidates as edits.
+        self.secondary_ranges.clear();
 
         self.lsp.reset();
 

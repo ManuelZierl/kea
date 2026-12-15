@@ -31,6 +31,8 @@ pub struct InputContext {
     readiness: Readiness,
     generation: u64,
     auth: MarkerAuth,
+    native_nonce: Option<String>,
+    native_reply: Option<(u64, String, bool)>,
 }
 
 impl InputContext {
@@ -62,8 +64,20 @@ impl InputContext {
         self.auth = auth;
     }
     pub fn invalidate(&mut self) {
+        self.native_nonce = None;
         self.generation = self.generation.wrapping_add(1);
         self.readiness = Readiness::Unknown;
+    }
+
+    pub fn native_nonce(&self) -> Option<&str> {
+        self.native_nonce.as_deref()
+    }
+
+    pub fn take_native_reply(&mut self, generation: u64, nonce: &str) -> Option<bool> {
+        self.native_reply
+            .take()
+            .filter(|(epoch, id, _)| *epoch == generation && id == nonce)
+            .map(|(_, _, accepted)| accepted)
     }
 
     /// Bounded streaming parser; a fresh marker is an epoch even if its fields
@@ -86,10 +100,32 @@ impl InputContext {
             }
             if byte == 7 || self.pending.ends_with(b"\x1b\\") {
                 let end = self.pending.len() - if byte == 7 { 1 } else { 2 };
-                let parsed = std::str::from_utf8(&self.pending[PREFIX.len()..end])
-                    .ok()
-                    .and_then(|body| parse(body, &self.auth));
+                let body = std::str::from_utf8(&self.pending[PREFIX.len()..end]).ok();
+                let parsed = body.and_then(|body| parse(body, &self.auth));
+                let native = body
+                    .and_then(|body| self.auth.check(body))
+                    .filter(|(origin, _)| *origin == MarkerOrigin::Session)
+                    .and_then(|(_, body)| body.strip_prefix("native;1;local;"))
+                    .and_then(|body| body.split_once(';'))
+                    .filter(|(_, nonce)| {
+                        nonce.len() == 32 && nonce.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+                    .map(|(status, nonce)| (status.to_owned(), nonce.to_owned()));
+                let local_ps = self.local_shell_ready() && self.kind == ReceiverKind::PowerShell;
+                let previous = self.generation;
                 self.invalidate();
+                if let Some((status, nonce)) = native {
+                    match status.as_str() {
+                        "ready" if local_ps => {
+                            self.native_nonce = Some(nonce);
+                            self.readiness = Readiness::Ready;
+                        }
+                        "accepted" | "rejected" => {
+                            self.native_reply = Some((previous, nonce, status == "accepted"));
+                        }
+                        _ => {}
+                    }
+                }
                 if let Some((id, kind, readiness)) = parsed {
                     self.id = id;
                     self.kind = kind;

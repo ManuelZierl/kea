@@ -313,6 +313,30 @@ fn bash_hook_preserves_prompt_command_with_trailing_separator() {
 }
 
 #[test]
+fn powershell_native_insertion_request_keeps_exact_multiline_payload_out_of_pty_bytes() {
+    let directory = tempfile::tempdir().unwrap();
+    let request = super::PowerShellNativeInsertion::new(directory.path()).unwrap();
+    let text = "Get-Process `\n | Select-Object -First 1";
+    let nonce = "a".repeat(32);
+    let path = request.write_request(&nonce, text).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    assert!(request.write_request(&nonce, text).is_err());
+    assert!(!request.startup_script().unwrap().contains(text));
+    drop(path);
+    assert!(request.write_request(&nonce, "one\n\x03").is_err());
+    assert!(request.write_request("../other", text).is_err());
+}
+
+#[test]
+fn powershell_startup_does_not_install_unnegotiated_native_binding() {
+    let script =
+        String::from_utf8(ShellFlavor::PowerShell.integration(&["pwsh".into()], &test_token()))
+            .unwrap();
+    assert!(!script.contains("Set-PSReadLineKeyHandler"));
+    assert!(!script.contains("native;1;"));
+}
+
+#[test]
 fn only_bash_bootstrap_is_unprefixed_for_explicit_history_deletion() {
     use std::ffi::OsString;
     let bash =

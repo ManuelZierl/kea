@@ -611,6 +611,10 @@ impl Keymap {
         let previous = self.previous_draft.clone();
         let next = self.next_draft.clone();
         let subscription = cx.intercept_keystrokes(move |event, window, cx| {
+            if event.keystroke.key == "escape" && cx.stop_active_drag(window) {
+                cx.stop_propagation();
+                return;
+            }
             let shortcut = Shortcut::from_keystroke(&event.keystroke);
             let direction = if previous.contains(&shortcut) {
                 Some(crate::editor::command::HistoryDirection::Previous)
@@ -804,6 +808,8 @@ pub(crate) const DEFAULT_SETTINGS_CONF: &str = r#"# Kea settings: one `key = val
 # history_persistence = false
 #   Separate Ctrl-R search history persistence; takes effect on next launch.
 #   Explicit named memories persist independently of this setting.
+# draft_recovery = false
+#   Autosave unsent drafts for crash/restart recovery. Plaintext and opt-in.
 # shift_mouse_selects_locally = true
 #   Shift owns local selection gestures while the child reports mouse input.
 #   Set false to forward them; the Select text button remains available.
@@ -815,6 +821,9 @@ pub(crate) const DEFAULT_SETTINGS_CONF: &str = r#"# Kea settings: one `key = val
 # check_for_updates = true
 #   On supported Windows builds, check GitHub Releases once at startup.
 #   Set false to keep startup fully offline; manual checks remain available.
+# powershell_native_insertion = false
+#   Opt in to the scoped PSReadLine multiline insertion adapter. It requires
+#   a matching request/acknowledgement; failures keep the composer draft.
 "#;
 
 /// Create the config directory and write a default file when nothing exists

@@ -124,6 +124,22 @@ impl KeaRoot {
                         cx.notify();
                         return;
                     };
+                    if cx.windows().len() > 1 {
+                        self.notice =
+                            Some("Close other Kea windows before restarting to update.".into());
+                        cx.notify();
+                        return;
+                    }
+                    // Flush and release the lease before the replacement can
+                    // launch. A failed save must leave this process running.
+                    let recovering = command_editor::recovery_enabled(cx);
+                    if let Err(error) = command_editor::finish_recovery(false, cx) {
+                        self.notice = Some(format!(
+                            "Could not preserve unsent drafts for restart: {error}"
+                        ));
+                        cx.notify();
+                        return;
+                    }
                     match update::launch_staged_update(&staged) {
                         Ok(update::Applied::Restarting) => {
                             self.close_allowed = true;
@@ -138,6 +154,14 @@ impl KeaRoot {
                         }
                         Err(error) => {
                             self.notice = Some(format!("Could not start update: {error:#}"));
+                        }
+                    }
+                    if recovering && !self.close_allowed {
+                        if let Err(error) = command_editor::resume_recovery(cx) {
+                            self.notice = Some(format!(
+                                "{} Draft recovery stopped: {error}",
+                                self.notice.take().unwrap_or_default()
+                            ));
                         }
                     }
                 }

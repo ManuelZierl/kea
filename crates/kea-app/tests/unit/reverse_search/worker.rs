@@ -153,6 +153,63 @@ fn deleting_persisted_named_memory_survives_reload() {
 }
 
 #[test]
+fn recent_submissions_displace_old_durable_history_but_never_named_memories() {
+    let mut state = State {
+        store: None,
+        library: Library::default(),
+        ephemeral: HashSet::new(),
+        persist_history: true,
+    };
+    let mut named = Entry::submitted("named".into(), InputKind::Posix, None);
+    named.name = Some("keep me".into());
+    named.submitted_ms = 0;
+    state.library.insert(named.clone()).unwrap();
+    for i in 1..MAX_ENTRIES {
+        let mut old = Entry::submitted(format!("older {i}"), InputKind::Posix, None);
+        old.submitted_ms = i as u64;
+        state.library.insert(old).unwrap();
+    }
+    let latest = Entry::submitted("latest 🚀\nline".into(), InputKind::Posix, None);
+    assert!(matches!(
+        state.handle(Request::Record(latest.clone())),
+        Some(Reply::Warning(_))
+    ));
+    assert!(state.library.entries().contains(&named));
+    assert!(state.library.entries().iter().all(|e| e.text != "older 1"));
+    assert_eq!(
+        state.library.search("", None, now_ms()).unwrap()[0].entry,
+        latest
+    );
+    assert!(state.ephemeral.contains(&latest.id));
+}
+
+#[test]
+fn disabling_new_writes_preserves_searchable_history_and_named_memories() {
+    let root = Temporary::new();
+    let mut state = State {
+        store: Some(Store::new(root.0.clone())),
+        library: Library::default(),
+        ephemeral: HashSet::new(),
+        persist_history: true,
+    };
+    let history = Entry::submitted("echo old history".into(), InputKind::Posix, None);
+    state.handle(Request::Record(history.clone()));
+    let mut named = Entry::submitted("echo saved".into(), InputKind::Posix, None);
+    named.name = Some("saved".into());
+    state.handle(Request::Save(named.clone()));
+
+    let mut reloaded = State {
+        store: Some(Store::new(root.0.clone())),
+        library: Library::default(),
+        ephemeral: HashSet::new(),
+        persist_history: false,
+    };
+    reloaded.handle(Request::Refresh);
+    assert!(reloaded.library.entries().contains(&history));
+    assert!(reloaded.library.entries().contains(&named));
+}
+
+#[test]
 fn deleting_named_memory_preserves_same_text_historical_occurrences() {
     let root = Temporary::new();
     let mut state = State {
