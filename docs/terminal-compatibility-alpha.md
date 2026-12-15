@@ -49,7 +49,7 @@ Baseline recorded 2026-12-14:
 | Environment / workload | Result | Evidence or missing prerequisite |
 | --- | --- | --- |
 | Linux x86_64, X11, Bash | PASS (hosted/local fixture only) | Alpha.4 acceptance; physical keyboard and clipboard remain unverified |
-| Linux x86_64, PowerShell 7.7.1, PSReadLine 2.4.5 | PASS (local fixture only) | PTY offer, Unicode here-string, matching acknowledgement, syntax rejection and preservation of an existing F12 binding |
+| Linux x86_64, PowerShell 7.7.1, PSReadLine 2.4.5 | PASS (local fixture only) | PTY offer, Unicode here-string, matching acknowledgement, exact single entry in both PowerShell and PSReadLine history, syntax rejection and preservation of an existing F12 binding |
 | Linux x86_64, Wayland, Bash | NOT RUN | Physical Wayland desktop required |
 | Windows x86_64, Windows PowerShell | NOT RUN | Physical non-admin desktop, profile and IME run required |
 | Windows x86_64, PowerShell 7 | NOT RUN | Physical desktop and installed PSReadLine version required |

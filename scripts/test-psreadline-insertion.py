@@ -1,4 +1,5 @@
 """Run from the checkout on Unix with pwsh and pexpect. Uses a disposable home."""
+import json
 import os
 import tempfile
 from pathlib import Path
@@ -64,13 +65,26 @@ function global:PSConsoleHostReadLine { & $global:__kea_saved_readline }
         shell.expect(r"([a-f0-9]{32})\x07", timeout=5)
         nonce = shell.match.group(1)
         request = Path(home) / nonce
-        request.write_text(
+        authored = (
             "# preserve comments and blank lines\n$message = @'\nfirst α\nsecond 🦜\n'@\n\n"
-            "if ($message) { Write-Output $message }", encoding="utf8")
+            "if ($message) { Write-Output $message }")
+        request.write_text(authored, encoding="utf8")
         shell.send("\x1b[24~")
         wait(shell, prefix + "accepted;" + nonce + "\x07")
         wait(shell, "first α\r\nsecond 🦜\r\n")
         assert not request.exists()
+        # Inspect both in-memory histories, without enabling disk history.
+        wait(shell, prefix + "ready;")
+        shell.send(
+            "$h = @(Get-History); "
+            "$p = @([Microsoft.PowerShell.PSConsoleReadLine]::GetHistoryItems()); "
+            '[IO.File]::WriteAllText("$HOME/result.json", (ConvertTo-Json -InputObject '
+            "@{engine=@($h.CommandLine); native=@($p.CommandLine)})); "
+            "Write-Output ('DONE'+'CHECK')\r")
+        wait(shell, "DONECHECK\r\n")
+        history = json.loads((Path(home) / "result.json").read_text(encoding="utf8"))
+        for kind in ("engine", "native"):
+            assert history[kind].count(authored) == 1, kind
         wait(shell, prefix + "ready;")
         shell.expect(r"([a-f0-9]{32})\x07", timeout=5)
         new_nonce = shell.match.group(1)
